@@ -43,14 +43,14 @@ extern const AP_HAL::HAL &hal;
 // datasheet says 50ms min for refill
 #define MIN_DELAY_SET_RESET 50
 
-AP_Compass_Backend *AP_Compass_MMC3416::probe(AP_HAL::OwnPtr<AP_HAL::Device> dev,
+AP_Compass_Backend *AP_Compass_MMC3416::probe(AP_HAL::OwnPtr<AP_HAL::I2CDevice> dev,
                                               bool force_external,
                                               enum Rotation rotation)
 {
     if (!dev) {
         return nullptr;
     }
-    AP_Compass_MMC3416 *sensor = NEW_NOTHROW AP_Compass_MMC3416(std::move(dev), force_external, rotation);
+    AP_Compass_MMC3416 *sensor = new AP_Compass_MMC3416(std::move(dev), force_external, rotation);
     if (!sensor || !sensor->init()) {
         delete sensor;
         return nullptr;
@@ -93,16 +93,18 @@ bool AP_Compass_MMC3416::init()
 
     /* register the compass instance in the frontend */
     dev->set_device_type(DEVTYPE_MMC3416);
-    if (!register_compass(dev->get_bus_id())) {
+    if (!register_compass(dev->get_bus_id(), compass_instance)) {
         return false;
     }
+    
+    set_dev_id(compass_instance, dev->get_bus_id());
 
-    printf("Found a MMC3416 on 0x%x as compass %u\n", unsigned(dev->get_bus_id()), instance);
-
-    set_rotation(rotation);
+    printf("Found a MMC3416 on 0x%x as compass %u\n", dev->get_bus_id(), compass_instance);
+    
+    set_rotation(compass_instance, rotation);
 
     if (force_external) {
-        set_external(true);
+        set_external(compass_instance, true);
     }
     
     dev->set_retries(1);
@@ -251,7 +253,7 @@ void AP_Compass_MMC3416::timer()
         // sensor is not FRD
         field.y = -field.y;
 
-        accumulate_sample(field);
+        accumulate_sample(field, compass_instance);
 
         if (!dev->write_register(REG_CONTROL0, REG_CONTROL0_TM)) {
             state = STATE_REFILL1;
@@ -281,7 +283,7 @@ void AP_Compass_MMC3416::timer()
         field.y = -field.y;
 
         last_sample_ms = AP_HAL::millis();
-        accumulate_sample(field);
+        accumulate_sample(field, compass_instance);
 
         // we stay in STATE_MEASURE_WAIT3 for measure_count_limit cycles
         if (measure_count++ >= measure_count_limit) {
@@ -299,7 +301,7 @@ void AP_Compass_MMC3416::timer()
 
 void AP_Compass_MMC3416::read()
 {
-    drain_accumulated_samples();
+    drain_accumulated_samples(compass_instance);
 }
 
 #endif  // AP_COMPASS_MMC3416_ENABLED

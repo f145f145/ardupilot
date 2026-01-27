@@ -41,11 +41,14 @@ public:
     // reset_filter - input filter will be reset to the next value provided to set_input()
     void reset_filter();
 
-    // Loads controller configuration from EEPROM, including gains and filter frequencies. (not used)
+    // load gain from eeprom
     void load_gains();
 
-    // Saves controller configuration from EEPROM, including gains and filter frequencies. (not used)
+    // save gain to eeprom
     void save_gains();
+
+    /// operator function call for easy initialisation
+    void operator() (float p, float i, float imaxval, float input_filt_hz, float dt);
 
     // get accessors
     AP_Float &kP() { return _kp; }
@@ -80,7 +83,7 @@ private:
 
     // flags
     struct ac_pid_flags {
-        bool _reset_filter;    // true when input filter should be reset during next call to set_input
+        bool _reset_filter : 1;    // true when input filter should be reset during next call to set_input
     } _flags;
 
     // internal variables

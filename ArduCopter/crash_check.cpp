@@ -8,9 +8,9 @@
 #define CRASH_CHECK_ACCEL_MAX           3.0f    // vehicle must be accelerating less than 3m/s/s to be considered crashed
 
 // Code to detect a thrust loss main ArduCopter code
-#define THRUST_LOSS_CHECK_TRIGGER_SEC         1             // 1 second descent while level and high throttle indicates thrust loss
-#define THRUST_LOSS_CHECK_ANGLE_DEVIATION_RAD radians(15.0) // we can't expect to maintain altitude beyond 15 degrees on all aircraft
-#define THRUST_LOSS_CHECK_MINIMUM_THROTTLE    0.9f          // we can expect to maintain altitude above 90 % throttle
+#define THRUST_LOSS_CHECK_TRIGGER_SEC         1     // 1 second descent while level and high throttle indicates thrust loss
+#define THRUST_LOSS_CHECK_ANGLE_DEVIATION_CD  1500  // we can't expect to maintain altitude beyond 15 degrees on all aircraft
+#define THRUST_LOSS_CHECK_MINIMUM_THROTTLE    0.9f  // we can expect to maintain altitude above 90 % throttle
 
 // Yaw imbalance check
 #define YAW_IMBALANCE_IMAX_THRESHOLD 0.75f
@@ -36,18 +36,18 @@ void Copter::crash_check()
     }
 
     // exit immediately if in force flying
-    if (get_force_flying() && !flightmode->is_landing()) {
+    if (force_flying && !flightmode->is_landing()) {
         crash_counter = 0;
         return;
     }
 
     // return immediately if we are not in an angle stabilize flight mode or we are flipping
-    if (!flightmode->crash_check_enabled()) {
+    if (flightmode->mode_number() == Mode::Number::ACRO || flightmode->mode_number() == Mode::Number::FLIP) {
         crash_counter = 0;
         return;
     }
 
-#if MODE_AUTOROTATE_ENABLED
+#if MODE_AUTOROTATE_ENABLED == ENABLED
     //return immediately if in autorotation mode
     if (flightmode->mode_number() == Mode::Number::AUTOROTATE) {
         crash_counter = 0;
@@ -102,7 +102,7 @@ void Copter::thrust_loss_check()
     static uint16_t thrust_loss_counter;  // number of iterations vehicle may have been crashed
 
     // no-op if suppressed by flight options param
-    if (copter.option_is_enabled(FlightOption::DISABLE_THRUST_LOSS_CHECK)) {
+    if ((copter.g2.flight_options & uint32_t(FlightOptions::DISABLE_THRUST_LOSS_CHECK)) != 0) {
         return;
     }
 
@@ -124,8 +124,8 @@ void Copter::thrust_loss_check()
 
     // check for desired angle over 15 degrees
     // todo: add thrust angle to AC_AttitudeControl
-    const Vector3f& angle_target_rad = attitude_control->get_att_target_euler_rad();
-    if (angle_target_rad.xy().length_squared() > sq(THRUST_LOSS_CHECK_ANGLE_DEVIATION_RAD)) {
+    const Vector3f angle_target = attitude_control->get_att_target_euler_cd();
+    if (sq(angle_target.x) + sq(angle_target.y) > sq(THRUST_LOSS_CHECK_ANGLE_DEVIATION_CD)) {
         thrust_loss_counter = 0;
         return;
     }
@@ -143,9 +143,7 @@ void Copter::thrust_loss_check()
     }
 
     // check for descent
-    float vel_d_ms = 0;
-    if (!AP::ahrs().get_velocity_D(vel_d_ms, vibration_check.high_vibes) || !is_positive(vel_d_ms)) {
-        // we have no vertical velocity estimate and/or we are not descending
+    if (!is_negative(inertial_nav.get_velocity_z_up_cms())) {
         thrust_loss_counter = 0;
         return;
     }
@@ -173,8 +171,8 @@ void Copter::thrust_loss_check()
         // the motors library disables this when it is no longer needed to achieve the commanded output
 
 #if AP_GRIPPER_ENABLED
-        if (copter.option_is_enabled(FlightOption::RELEASE_GRIPPER_ON_THRUST_LOSS)) {
-            gripper.release();
+        if ((copter.g2.flight_options & uint32_t(FlightOptions::RELEASE_GRIPPER_ON_THRUST_LOSS)) != 0) {
+            copter.g2.gripper.release();
         }
 #endif
     }
@@ -184,7 +182,7 @@ void Copter::thrust_loss_check()
 void Copter::yaw_imbalance_check()
 {
     // no-op if suppressed by flight options param
-    if (copter.option_is_enabled(FlightOption::DISABLE_YAW_IMBALANCE_WARNING)) {
+    if ((copter.g2.flight_options & uint32_t(FlightOptions::DISABLE_YAW_IMBALANCE_WARNING)) != 0) {
         return;
     }
 
@@ -231,7 +229,7 @@ void Copter::yaw_imbalance_check()
     }
 }
 
-#if HAL_PARACHUTE_ENABLED
+#if PARACHUTE == ENABLED
 
 // Code to detect a crash main ArduCopter code
 #define PARACHUTE_CHECK_TRIGGER_SEC         1       // 1 second of loss of control triggers the parachute
@@ -243,7 +241,7 @@ void Copter::yaw_imbalance_check()
 void Copter::parachute_check()
 {
     static uint16_t control_loss_count; // number of iterations we have been out of control
-    static float baro_alt_start_m;
+    static int32_t baro_alt_start;
 
     // exit immediately if parachute is not enabled
     if (!parachute.enabled()) {
@@ -254,9 +252,7 @@ void Copter::parachute_check()
     parachute.set_is_flying(!ap.land_complete);
 
     // pass sink rate to parachute library
-    float vel_d_ms = 0;
-    UNUSED_RESULT(AP::ahrs().get_velocity_D(vel_d_ms, vibration_check.high_vibes));
-    parachute.set_sink_rate(vel_d_ms);
+    parachute.set_sink_rate(-inertial_nav.get_velocity_z_up_cms() * 0.01f);
 
     // exit immediately if in standby
     if (standby_active) {
@@ -273,11 +269,12 @@ void Copter::parachute_check()
     }
 
     if (parachute.release_initiated()) {
+        copter.arming.disarm(AP_Arming::Method::PARACHUTE_RELEASE);
         return;
     }
 
     // return immediately if we are not in an angle stabilize flight mode or we are flipping
-    if (!flightmode->crash_check_enabled()) {
+    if (flightmode->mode_number() == Mode::Number::ACRO || flightmode->mode_number() == Mode::Number::FLIP) {
         control_loss_count = 0;
         return;
     }
@@ -312,10 +309,10 @@ void Copter::parachute_check()
 
     // record baro alt if we have just started losing control
     if (control_loss_count == 1) {
-        baro_alt_start_m = baro_alt_m;
+        baro_alt_start = baro_alt;
 
     // exit if baro altitude change indicates we are not falling
-    } else if (baro_alt_m >= baro_alt_start_m) {
+    } else if (baro_alt >= baro_alt_start) {
         control_loss_count = 0;
         return;
 
@@ -334,6 +331,9 @@ void Copter::parachute_check()
 // parachute_release - trigger the release of the parachute, disarm the motors and notify the user
 void Copter::parachute_release()
 {
+    // disarm motors
+    arming.disarm(AP_Arming::Method::PARACHUTE_RELEASE);
+
     // release parachute
     parachute.release();
 
@@ -373,4 +373,4 @@ void Copter::parachute_manual_release()
     parachute_release();
 }
 
-#endif  // HAL_PARACHUTE_ENABLED
+#endif // PARACHUTE == ENABLED

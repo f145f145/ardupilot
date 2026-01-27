@@ -34,14 +34,21 @@ extern const AP_HAL::HAL& hal;
 
 #define APM_LINUX_TIMER_RATE            1000
 #define APM_LINUX_UART_RATE             100
-
-#ifndef APM_LINUX_RCIN_RATE
-#define APM_LINUX_RCIN_RATE             100
-#endif  // APM_LINUX_RCIN_RATE
-
-#ifndef APM_LINUX_IO_RATE
+#if CONFIG_HAL_BOARD_SUBTYPE == HAL_BOARD_SUBTYPE_LINUX_NAVIO ||    \
+    CONFIG_HAL_BOARD_SUBTYPE == HAL_BOARD_SUBTYPE_LINUX_ERLEBRAIN2 || \
+    CONFIG_HAL_BOARD_SUBTYPE == HAL_BOARD_SUBTYPE_LINUX_BH || \
+    CONFIG_HAL_BOARD_SUBTYPE == HAL_BOARD_SUBTYPE_LINUX_DARK || \
+    CONFIG_HAL_BOARD_SUBTYPE == HAL_BOARD_SUBTYPE_LINUX_PXFMINI || \
+    CONFIG_HAL_BOARD_SUBTYPE == HAL_BOARD_SUBTYPE_LINUX_CANZERO
+#define APM_LINUX_RCIN_RATE             500
 #define APM_LINUX_IO_RATE               50
-#endif  // APM_LINUX_IO_RATE
+#elif CONFIG_HAL_BOARD_SUBTYPE == HAL_BOARD_SUBTYPE_LINUX_OBAL_V1
+#define APM_LINUX_RCIN_RATE             50
+#define APM_LINUX_IO_RATE               50
+#else
+#define APM_LINUX_RCIN_RATE             100
+#define APM_LINUX_IO_RATE               50
+#endif
 
 #define SCHED_THREAD(name_, UPPER_NAME_)                        \
     {                                                           \
@@ -166,20 +173,15 @@ void Scheduler::delay(uint16_t ms)
         return;
     }
 
-    if (ms == 0) {
-        return;
-    }
+    uint64_t start = AP_HAL::millis64();
 
-    uint64_t now = AP_HAL::micros64();
-    uint64_t end = now + 1000UL * ms + 1U;
-    do {
+    while ((AP_HAL::millis64() - start) < ms) {
         // this yields the CPU to other apps
-        microsleep(MIN(1000UL, end-now));
+        microsleep(1000);
         if (in_main_thread() && _min_delay_cb_ms <= ms) {
             call_delay_cb();
         }
-        now = AP_HAL::micros64();
-    } while (now < end);
+    }
 }
 
 void Scheduler::delay_microseconds(uint16_t us)
@@ -401,7 +403,7 @@ uint8_t Scheduler::calculate_thread_priority(priority_base base, int8_t priority
 */
 bool Scheduler::thread_create(AP_HAL::MemberProc proc, const char *name, uint32_t stack_size, priority_base base, int8_t priority)
 {
-    Thread *thread = NEW_NOTHROW Thread{(Thread::task_t)proc};
+    Thread *thread = new Thread{(Thread::task_t)proc};
     if (!thread) {
         return false;
     }

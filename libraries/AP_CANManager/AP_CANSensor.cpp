@@ -71,13 +71,13 @@ void CANSensor::register_driver_periph(const AP_CAN::Protocol dtype)
             continue;
         }
 
-        init(0); // TODO: allow multiple drivers
+        init(0, false); // TODO: allow multiple drivers
         return;
     }
 }
 #endif
 
-void CANSensor::init(uint8_t driver_index)
+void CANSensor::init(uint8_t driver_index, bool enable_filters)
 {
     _driver_index = driver_index;
 
@@ -135,7 +135,7 @@ bool CANSensor::add_interface(AP_HAL::CANIface* can_iface)
     return true;
 }
 
-bool CANSensor::write_frame(AP_HAL::CANFrame &out_frame, const uint32_t timeout_us)
+bool CANSensor::write_frame(AP_HAL::CANFrame &out_frame, const uint64_t timeout_us)
 {
     if (!_initialized) {
         debug_can(AP_CANManager::LOG_ERROR, "Driver not initialized for write_frame");
@@ -171,12 +171,12 @@ void CANSensor::loop()
 #endif
 
     while (true) {
-        uint64_t deadline_us = AP_HAL::micros64() + LOOP_INTERVAL_US;
+        uint64_t timeout = AP_HAL::micros64() + LOOP_INTERVAL_US;
 
         // wait to receive frame
         bool read_select = true;
         bool write_select = false;
-        bool ret = _can_iface->select(read_select, write_select, nullptr, deadline_us);
+        bool ret = _can_iface->select(read_select, write_select, nullptr, timeout);
         if (ret && read_select) {
             uint64_t time;
             AP_HAL::CANIface::CanIOFlags flags {};
@@ -197,7 +197,7 @@ MultiCAN::MultiCAN(ForwardCanFrame cf, AP_CAN::Protocol can_type, const char *dr
         CANSensor(driver_name)
 {
     if (callbacks == nullptr) {
-        callbacks = NEW_NOTHROW MultiCANLinkedList();
+        callbacks = new MultiCANLinkedList();
     }
     if (callbacks == nullptr) {
         AP_BoardConfig::allocation_error("Failed to create multican callback");
@@ -220,7 +220,7 @@ void MultiCAN::handle_frame(AP_HAL::CANFrame &frame)
 // register a callback for a CAN frame by adding it to the linked list
 void MultiCAN::MultiCANLinkedList::register_callback(ForwardCanFrame callback)
 {
-    CANSensor_Multi* newNode = NEW_NOTHROW CANSensor_Multi();
+    CANSensor_Multi* newNode = new CANSensor_Multi();
     if (newNode == nullptr) {
         AP_BoardConfig::allocation_error("Failed to create multican node");
     }

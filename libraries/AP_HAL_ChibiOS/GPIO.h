@@ -18,6 +18,14 @@
 
 #include "AP_HAL_ChibiOS.h"
 
+#ifndef HAL_GPIO_LED_ON
+#define HAL_GPIO_LED_ON 0
+#endif
+
+#ifndef HAL_GPIO_LED_OFF
+#define HAL_GPIO_LED_OFF 1
+#endif
+
 /*
   pin types for alternative configuration
  */
@@ -42,8 +50,6 @@ public:
     /* Alternative interface: */
     AP_HAL::DigitalSource* channel(uint16_t n) override;
 
-    // only override and implement if necessary ChibiOS declarations are available
-#if PAL_USE_CALLBACKS == TRUE
     /* Interrupt interface - fast, for RCOutput and SPI radios */
     bool    attach_interrupt(uint8_t interrupt_num,
                              AP_HAL::Proc p,
@@ -53,7 +59,6 @@ public:
     bool    attach_interrupt(uint8_t pin,
                              irq_handler_fn_t fn,
                              INTERRUPT_TRIGGER_TYPE mode) override;
-#endif // PAL_USE_CALLBACKS == TRUE
 
     /* return true if USB cable is connected */
     bool    usb_connected(void) override;

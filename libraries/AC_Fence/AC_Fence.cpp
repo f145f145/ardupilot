@@ -36,42 +36,36 @@ extern const AP_HAL::HAL& hal;
 
 #if APM_BUILD_TYPE(APM_BUILD_ArduPlane)
 #define AC_FENCE_CIRCLE_RADIUS_BACKUP_DISTANCE     100.0   // after fence is broken we recreate the fence 100m further out
-#define AC_FENCE_OPTIONS_DEFAULT                   OPTIONS::DISABLE_MODE_CHANGE
 #else
 #define AC_FENCE_CIRCLE_RADIUS_BACKUP_DISTANCE      20.0   // after fence is broken we recreate the fence 20m further out
-#define AC_FENCE_OPTIONS_DEFAULT                   0
 #endif
 
-#define AC_FENCE_NOTIFY_DEFAULT                     1.0f    // default to notifications at 1Hz
-
-//#define AC_FENCE_DEBUG
 
 const AP_Param::GroupInfo AC_Fence::var_info[] = {
-
     // @Param: ENABLE
     // @DisplayName: Fence enable/disable
-    // @Description: Allows you to enable (1) or disable (0) the fence functionality. Fences can still be enabled and disabled via mavlink or an RC option, but these changes are not persisted.
+    // @Description: Allows you to enable (1) or disable (0) the fence functionality
     // @Values: 0:Disabled,1:Enabled
     // @User: Standard
-    AP_GROUPINFO("ENABLE", 0, AC_Fence, _enabled, 0),
+    AP_GROUPINFO("ENABLE",      0,  AC_Fence,   _enabled,   0),
 
     // @Param: TYPE
     // @DisplayName: Fence Type
-    // @Description: Configured fence types held as bitmask. Max altitide, Circle and Polygon fences will be immediately enabled if configured. Min altitude fence will only be enabled once the minimum altitude is reached.
+    // @Description: Enabled fence types held as bitmask
     // @Bitmask{Rover}: 1:Circle Centered on Home,2:Inclusion/Exclusion Circles+Polygons
     // @Bitmask{Copter, Plane, Sub}: 0:Max altitude,1:Circle Centered on Home,2:Inclusion/Exclusion Circles+Polygons,3:Min altitude
     // @User: Standard
-    AP_GROUPINFO("TYPE", 1, AC_Fence, _configured_fences, AC_FENCE_TYPE_DEFAULT),
+    AP_GROUPINFO("TYPE",        1,  AC_Fence,   _enabled_fences,  AC_FENCE_TYPE_DEFAULT),
 
     // @Param: ACTION
     // @DisplayName: Fence Action
     // @Description: What action should be taken when fence is breached
     // @Values{Copter}: 0:Report Only,1:RTL or Land,2:Always Land,3:SmartRTL or RTL or Land,4:Brake or Land,5:SmartRTL or Land
-    // @Values{Rover}: 0:Report Only,1:RTL or Hold,2:Hold,3:SmartRTL or RTL or Hold,4:SmartRTL or Hold,5:Terminate,6:Loiter or Hold
-    // @Values{Plane}: 0:Report Only,1:RTL,6:Guided,7:GuidedThrottlePass,8:AUTOLAND if possible else RTL
+    // @Values{Rover}: 0:Report Only,1:RTL or Hold,2:Hold,3:SmartRTL or RTL or Hold,4:SmartRTL or Hold
+    // @Values{Plane}: 0:Report Only,1:RTL,6:Guided,7:GuidedThrottlePass
     // @Values: 0:Report Only,1:RTL or Land
     // @User: Standard
-    AP_GROUPINFO("ACTION", 2,  AC_Fence, _action, float(Action::RTL_AND_LAND)),
+    AP_GROUPINFO("ACTION",      2,  AC_Fence,   _action,        AC_FENCE_ACTION_RTL_AND_LAND),
 
     // @Param{Copter, Plane, Sub}: ALT_MAX
     // @DisplayName: Fence Maximum Altitude
@@ -80,7 +74,7 @@ const AP_Param::GroupInfo AC_Fence::var_info[] = {
     // @Range: 10 1000
     // @Increment: 1
     // @User: Standard
-    AP_GROUPINFO_FRAME("ALT_MAX",   3, AC_Fence, _alt_max_m,  AC_FENCE_ALT_MAX_DEFAULT, AP_PARAM_FRAME_COPTER | AP_PARAM_FRAME_SUB | AP_PARAM_FRAME_TRICOPTER | AP_PARAM_FRAME_HELI | AP_PARAM_FRAME_PLANE),
+    AP_GROUPINFO_FRAME("ALT_MAX", 3, AC_Fence, _alt_max, AC_FENCE_ALT_MAX_DEFAULT, AP_PARAM_FRAME_COPTER | AP_PARAM_FRAME_SUB | AP_PARAM_FRAME_TRICOPTER | AP_PARAM_FRAME_HELI | AP_PARAM_FRAME_PLANE),
 
     // @Param: RADIUS
     // @DisplayName: Circular Fence Radius
@@ -88,7 +82,7 @@ const AP_Param::GroupInfo AC_Fence::var_info[] = {
     // @Units: m
     // @Range: 30 10000
     // @User: Standard
-    AP_GROUPINFO("RADIUS", 4,  AC_Fence, _circle_radius_m, AC_FENCE_CIRCLE_RADIUS_DEFAULT),
+    AP_GROUPINFO("RADIUS",      4,  AC_Fence,   _circle_radius, AC_FENCE_CIRCLE_RADIUS_DEFAULT),
 
     // @Param: MARGIN
     // @DisplayName: Fence Margin
@@ -96,14 +90,14 @@ const AP_Param::GroupInfo AC_Fence::var_info[] = {
     // @Units: m
     // @Range: 1 10
     // @User: Standard
-    AP_GROUPINFO("MARGIN", 5, AC_Fence, _margin_m, AC_FENCE_MARGIN_DEFAULT),
+    AP_GROUPINFO("MARGIN",      5,  AC_Fence,   _margin, AC_FENCE_MARGIN_DEFAULT),
 
     // @Param: TOTAL
     // @DisplayName: Fence polygon point total
     // @Description: Number of polygon points saved in eeprom (do not update manually)
     // @Range: 1 20
     // @User: Standard
-    AP_GROUPINFO("TOTAL", 6, AC_Fence, _total, 0),
+    AP_GROUPINFO("TOTAL",       6,  AC_Fence,   _total, 0),
 
     // @Param{Copter, Plane, Sub}: ALT_MIN
     // @DisplayName: Fence Minimum Altitude
@@ -112,7 +106,7 @@ const AP_Param::GroupInfo AC_Fence::var_info[] = {
     // @Range: -100 100
     // @Increment: 1
     // @User: Standard
-    AP_GROUPINFO_FRAME("ALT_MIN", 7,  AC_Fence, _alt_min_m, AC_FENCE_ALT_MIN_DEFAULT, AP_PARAM_FRAME_COPTER | AP_PARAM_FRAME_SUB | AP_PARAM_FRAME_TRICOPTER | AP_PARAM_FRAME_HELI | AP_PARAM_FRAME_PLANE),
+    AP_GROUPINFO_FRAME("ALT_MIN",     7,  AC_Fence,   _alt_min,       AC_FENCE_ALT_MIN_DEFAULT, AP_PARAM_FRAME_COPTER | AP_PARAM_FRAME_SUB | AP_PARAM_FRAME_TRICOPTER | AP_PARAM_FRAME_HELI | AP_PARAM_FRAME_PLANE),
 
     // @Param{Plane}: RET_RALLY
     // @DisplayName: Fence Return to Rally
@@ -121,7 +115,7 @@ const AP_Param::GroupInfo AC_Fence::var_info[] = {
     // @Range: 0 1
     // @Increment: 1
     // @User: Standard
-    AP_GROUPINFO_FRAME("RET_RALLY", 8, AC_Fence, _ret_rally, 0, AP_PARAM_FRAME_PLANE),
+    AP_GROUPINFO_FRAME("RET_RALLY",   8,  AC_Fence,   _ret_rally,       0, AP_PARAM_FRAME_PLANE),
 
     // @Param{Plane}: RET_ALT
     // @DisplayName: Fence Return Altitude
@@ -130,39 +124,23 @@ const AP_Param::GroupInfo AC_Fence::var_info[] = {
     // @Range: 0 32767
     // @Increment: 1
     // @User: Standard
-    AP_GROUPINFO_FRAME("RET_ALT", 9,  AC_Fence, _ret_altitude, 0.0f, AP_PARAM_FRAME_PLANE),
+    AP_GROUPINFO_FRAME("RET_ALT",   9,  AC_Fence,   _ret_altitude,       0.0f, AP_PARAM_FRAME_PLANE),
 
-    // @Param{Plane, Copter}: AUTOENABLE
+    // @Param{Plane}: AUTOENABLE
     // @DisplayName: Fence Auto-Enable
-    // @Description: Auto-enable of fences. AutoEnableOnTakeoff enables all configured fences, except the minimum altitude fence (which is enabled when the minimum altitude is reached), after autotakeoffs reach altitude. During autolandings the fences will be disabled.  AutoEnableDisableFloorOnLanding enables all configured fences, except the minimum altitude fence (which is enabled when the minimum altitude is reached), after autotakeoffs reach altitude. During autolandings only the Minimum Altitude fence will be disabled. AutoEnableOnlyWhenArmed enables all configured fences on arming, except the minimum altitude fence (which is enabled when the minimum altitude is reached), but no fences are disabled during autolandings. However, fence breaches are ignored while executing prior breach recovery actions which may include autolandings.
-    // @Values{Plane, Copter}: 0:AutoEnableOff,1:AutoEnableOnTakeoff,2:AutoEnableDisableFloorOnLanding,3:AutoEnableOnlyWhenArmed
+    // @Description: Auto-enable of fences. AutoEnableOnTakeoff enables all configured fences after autotakeoffs reach altitude. During autolandings the fences will be disabled.  AutoEnableDisableFloorOnLanding enables all configured fences after autotakeoffs reach altitude. During autolandings only the Minimum Altitude fence will be disabled. AutoEnableOnlyWhenArmed enables all configured fences, but no fences are disabled during autolandings. However, fence breaches are ignored while executing prior breach recovery actions which may include autolandings.
+    // @Values: 0:AutoEnableOff,1:AutoEnableOnTakeoff,2:AutoEnableDisableFloorOnLanding,3:AutoEnableOnlyWhenArmed
     // @Range: 0 3
     // @Increment: 1
     // @User: Standard
-    AP_GROUPINFO_FRAME("AUTOENABLE", 10, AC_Fence, _auto_enabled, static_cast<uint8_t>(AutoEnable::ALWAYS_DISABLED), AP_PARAM_FRAME_PLANE | AP_PARAM_FRAME_COPTER | AP_PARAM_FRAME_TRICOPTER | AP_PARAM_FRAME_HELI),
+    AP_GROUPINFO_FRAME("AUTOENABLE", 10, AC_Fence, _auto_enabled, static_cast<uint8_t>(AutoEnable::ALWAYS_DISABLED), AP_PARAM_FRAME_PLANE),
 
-    // @Param: OPTIONS
+    // @Param{Plane}: OPTIONS
     // @DisplayName: Fence options
-    // @Description: When bit 0 is set disable mode change following fence action until fence breach is cleared. When bit 1 is set the allowable flight areas is the union of all polygon and circle fence areas instead of the intersection, which means a fence breach occurs only if you are outside all of the fence areas.
-    // @Bitmask: 0:Disable mode change following fence action until fence breach is cleared, 1:Allow union of inclusion areas, 2:Notify on margin breaches
+    // @Description: 0:Disable mode change following fence action until fence breach is cleared. When bit 1 is set the allowable flight areas is the union of all polygon and circle fence areas instead of the intersection, which means a fence breach occurs only if you are outside all of the fence areas.
+    // @Bitmask: 0:Disable mode change following fence action until fence breach is cleared, 1:Allow union of inclusion areas
     // @User: Standard
-    AP_GROUPINFO("OPTIONS", 11, AC_Fence, _options, static_cast<uint16_t>(AC_FENCE_OPTIONS_DEFAULT)),
-
-    // @Param: NTF_FREQ
-    // @DisplayName: Fence margin notification frequency in hz
-    // @Description: When bit 2 of FENCE_OPTIONS is set this parameter controls the frequency of margin breach notifications. If set to 0 only new margin breaches are notified.
-    // @Range: 0 10
-    // @Units: Hz
-    // @User: Advanced
-    AP_GROUPINFO("NTF_FREQ", 12, AC_Fence, _notify_freq, static_cast<float>(AC_FENCE_NOTIFY_DEFAULT)),
-
-    // @Param: MARGIN_XY
-    // @DisplayName: Fence Horizontal Margin
-    // @Description: Distance that autopilot's should maintain from the fence in the horizontal plane to avoid a breach. If set to 0 then FENCE_MARGIN is used.
-    // @Units: m
-    // @Range: 0 50
-    // @User: Standard
-    AP_GROUPINFO("MARGIN_XY", 13, AC_Fence, _margin_ne_m, 0),
+    AP_GROUPINFO_FRAME("OPTIONS", 11, AC_Fence, _options, static_cast<uint16_t>(OPTIONS::DISABLE_MODE_CHANGE), AP_PARAM_FRAME_PLANE),
 
     AP_GROUPEND
 };
@@ -177,171 +155,49 @@ AC_Fence::AC_Fence()
 #endif
     _singleton = this;
     AP_Param::setup_object_defaults(this, var_info);
-    if (_enabled) {
-        _enabled_fences = _configured_fences.get() & ~AC_FENCE_TYPE_ALT_MIN;
-    }
 }
 
-// get a user-friendly list of fences
-void AC_Fence::get_fence_names(uint8_t fences, ExpandingString& msg)
+/// enable the Fence code generally; a master switch for all fences
+void AC_Fence::enable(bool value)
 {
-    if (!fences) {
-        return;
-    }
-    static const char* FENCE_NAMES[] = {
-        "Max Alt",
-        "Circle",
-        "Polygon",
-        "Min Alt",
-    };
-    uint8_t i = 0;
-    uint8_t nfences = 0;
-    while (fences !=0) {
-        if (fences & 0x1) {
-            if (nfences > 0) {
-                if (!(fences & ~1U)) {
-                    msg.printf(" and ");
-                } else {
-                    msg.printf(", ");
-                }
-            }
-            msg.printf("%s", FENCE_NAMES[i]);
-            nfences++;
-        }
-        fences >>= 1;
-        i++;
-    }
-    msg.printf(" fence");
-    if (nfences>1) {
-        msg.printf("s");
-    }
-}
-
-// print a message about the passed in fences
-void AC_Fence::print_fence_message(const char* message, uint8_t fences) const
-{
-    if (!fences) {
-        return;
-    }
-
-    char msg[MAVLINK_MSG_STATUSTEXT_FIELD_TEXT_LEN+1];
-    ExpandingString e(msg, MAVLINK_MSG_STATUSTEXT_FIELD_TEXT_LEN+1);
-    AC_Fence::get_fence_names(fences, e);
-    GCS_SEND_TEXT(MAV_SEVERITY_NOTICE, "%s %s", e.get_writeable_string(), message);
-}
-
-// should be called @10Hz to handle loading from eeprom
-void AC_Fence::update()
-{
-    _poly_loader.update();
-    // if someone changes the parameter we want to enable or disable everything
-    if (_enabled != _last_enabled || _auto_enabled != _last_auto_enabled) {
-        // reset the auto mask since we just reconfigured all of fencing
-        _last_enabled = _enabled;
-        _last_auto_enabled = _auto_enabled;
-        if (_enabled) {
-            _enabled_fences = _configured_fences.get() & ~AC_FENCE_TYPE_ALT_MIN;
-        } else {
-            _enabled_fences = 0;
-        }
-    }
-#ifdef AC_FENCE_DEBUG
-    static uint32_t last_msg_count = 0;
-    if (get_enabled_fences() && last_msg_count++ % 10 == 0) {
-        print_fence_message("active", get_enabled_fences());
-        print_fence_message("breached", get_breaches());
-    }
-#endif
-}
-
-// enable or disable configured fences present in fence_types
-// also updates the _min_alt_state enum if update_auto_enable is true
-// returns a bitmask of fences that were changed
-uint8_t AC_Fence::enable(bool value, uint8_t fence_types, bool update_auto_enable)
-{
-    uint8_t fences = _configured_fences.get() & fence_types;
-    uint8_t enabled_fences = _enabled_fences;
-    if (value) {
-        enabled_fences |= fences;
-    } else {
-        enabled_fences &= ~fences;
-    }
-
-    if (update_auto_enable && (fences & AC_FENCE_TYPE_ALT_MIN) != 0) {
-        // remember that min-alt fence was manually enabled/disabled
-        _min_alt_state = value ? MinAltState::MANUALLY_ENABLED : MinAltState::MANUALLY_DISABLED;
-    }
-
-    uint8_t fences_to_change = _enabled_fences ^ enabled_fences;
-
-    if (!fences_to_change) {
-        return 0;
-    }
-
 #if HAL_LOGGING_ENABLED
-    AP::logger().Write_Event(value ? LogEvent::FENCE_ENABLE : LogEvent::FENCE_DISABLE);
-    if (fences_to_change & AC_FENCE_TYPE_ALT_MAX) {
-        AP::logger().Write_Event(value ? LogEvent::FENCE_ALT_MAX_ENABLE : LogEvent::FENCE_ALT_MAX_DISABLE);
-    }
-    if (fences_to_change & AC_FENCE_TYPE_CIRCLE) {
-        AP::logger().Write_Event(value ? LogEvent::FENCE_CIRCLE_ENABLE : LogEvent::FENCE_CIRCLE_DISABLE);
-    }
-    if (fences_to_change & AC_FENCE_TYPE_ALT_MIN) {
-        AP::logger().Write_Event(value ? LogEvent::FENCE_ALT_MIN_ENABLE : LogEvent::FENCE_ALT_MIN_DISABLE);
-    }
-    if (fences_to_change & AC_FENCE_TYPE_POLYGON) {
-        AP::logger().Write_Event(value ? LogEvent::FENCE_POLYGON_ENABLE : LogEvent::FENCE_POLYGON_DISABLE);
+    if (_enabled && !value) {
+        AP::logger().Write_Event(LogEvent::FENCE_DISABLE);
+    } else if (!_enabled && value) {
+        AP::logger().Write_Event(LogEvent::FENCE_ENABLE);
     }
 #endif
-
-    _enabled_fences = enabled_fences;
-
+    _enabled.set(value);
     if (!value) {
-        clear_breach(fences_to_change);
+        clear_breach(AC_FENCE_TYPE_ALT_MIN | AC_FENCE_TYPE_ALT_MAX | AC_FENCE_TYPE_CIRCLE | AC_FENCE_TYPE_POLYGON);
+        disable_floor();
+    } else {
+        enable_floor();
     }
-
-    return fences_to_change;
 }
 
 /// enable/disable fence floor only
 void AC_Fence::enable_floor()
 {
-    enable(true, AC_FENCE_TYPE_ALT_MIN);
+#if HAL_LOGGING_ENABLED
+    if (!_floor_enabled) {
+        // Floor is currently disabled, enable it
+        AP::logger().Write_Event(LogEvent::FENCE_FLOOR_ENABLE);
+    }
+#endif
+    _floor_enabled = true;
 }
 
 void AC_Fence::disable_floor()
 {
-    enable(false, AC_FENCE_TYPE_ALT_MIN);
-}
-
-/*
-  called on arming
-*/
-void AC_Fence::auto_enable_fence_on_arming(void)
-{
-    if (auto_enabled() != AC_Fence::AutoEnable::ONLY_WHEN_ARMED) {
-        return;
+#if HAL_LOGGING_ENABLED
+    if (_floor_enabled) {
+        // Floor is currently enabled, disable it
+        AP::logger().Write_Event(LogEvent::FENCE_FLOOR_DISABLE);
     }
-
-    // reset min alt state, after an auto-enable the min alt fence can be auto-enabled on
-    // reaching altitude
-    _min_alt_state = MinAltState::DEFAULT;
-
-    const uint8_t fences = enable(true, AC_FENCE_ARMING_FENCES, false);
-    print_fence_message("auto-enabled", fences);
-}
-
-/*
-  called on disarming
-*/
-void AC_Fence::auto_disable_fence_on_disarming(void)
-{
-    if (auto_enabled() != AC_Fence::AutoEnable::ONLY_WHEN_ARMED) {
-        return;
-    }
-
-    const uint8_t fences = enable(false, AC_FENCE_ALL_FENCES, false);
-    print_fence_message("auto-disabled", fences);
+#endif
+    _floor_enabled = false;
+    clear_breach(AC_FENCE_TYPE_ALT_MIN);
 }
 
 /*
@@ -349,76 +205,79 @@ void AC_Fence::auto_disable_fence_on_disarming(void)
 */
 void AC_Fence::auto_enable_fence_after_takeoff(void)
 {
-    if (auto_enabled() != AutoEnable::ENABLE_ON_AUTO_TAKEOFF &&
-        auto_enabled() != AutoEnable::ENABLE_DISABLE_FLOOR_ONLY) {
-        return;
+    switch(auto_enabled()) {
+        case AC_Fence::AutoEnable::ALWAYS_ENABLED:
+        case AC_Fence::AutoEnable::ENABLE_DISABLE_FLOOR_ONLY:
+            enable(true);
+            gcs().send_text(MAV_SEVERITY_NOTICE, "Fence enabled (auto enabled)");
+            break;
+        default:
+            // fence does not auto-enable in other takeoff conditions
+            break;
     }
-
-    // reset min-alt state
-    _min_alt_state = MinAltState::DEFAULT;
-
-    const uint8_t fences = enable(true, AC_FENCE_ALL_FENCES, false);
-    print_fence_message("auto-enabled", fences);
 }
 
-// return fences that should be auto-disabled when requested
-uint8_t AC_Fence::get_auto_disable_fences(void) const
+/*
+  called when performing an auto landing
+ */
+void AC_Fence::auto_disable_fence_for_landing(void)
 {
-    uint8_t auto_disable = 0;
     switch (auto_enabled()) {
-        case AC_Fence::AutoEnable::ENABLE_ON_AUTO_TAKEOFF:
-            auto_disable = AC_FENCE_ALL_FENCES;
+        case AC_Fence::AutoEnable::ALWAYS_ENABLED:
+            enable(false);
+            gcs().send_text(MAV_SEVERITY_NOTICE, "Fence disabled (auto disable)");
             break;
         case AC_Fence::AutoEnable::ENABLE_DISABLE_FLOOR_ONLY:
-        case AC_Fence::AutoEnable::ONLY_WHEN_ARMED:
-        default: // when auto disable is not set we still need to disable the altmin fence on landing
-            auto_disable = AC_FENCE_TYPE_ALT_MIN;
+            disable_floor();
+            gcs().send_text(MAV_SEVERITY_NOTICE, "Fence floor disabled (auto disable)");
+            break;
+        default:
+            // fence does not auto-disable in other landing conditions
             break;
     }
-    if (_min_alt_state == MinAltState::MANUALLY_ENABLED) {
-        // don't auto-disable min alt fence if manually enabled
-        auto_disable &= ~AC_FENCE_TYPE_ALT_MIN;
-    }
-    return auto_disable;
 }
 
-uint8_t AC_Fence::present() const
+bool AC_Fence::present() const
 {
-    uint8_t mask = AC_FENCE_TYPE_CIRCLE | AC_FENCE_TYPE_ALT_MIN | AC_FENCE_TYPE_ALT_MAX;
-    if (_poly_loader.total_fence_count() > 0) {
-        mask |= AC_FENCE_TYPE_POLYGON;
+    const auto enabled_fences = _enabled_fences.get();
+    // A fence is present if any of the conditions are true.
+    //   * tin can (circle) is enabled
+    //   * min or max alt is enabled
+    //   * polygon fences are enabled and any fence has been uploaded
+    if (enabled_fences & AC_FENCE_TYPE_CIRCLE ||
+        enabled_fences & AC_FENCE_TYPE_ALT_MIN ||
+        enabled_fences & AC_FENCE_TYPE_ALT_MAX ||
+        ((enabled_fences & AC_FENCE_TYPE_POLYGON) && _poly_loader.total_fence_count() > 0)) {
+        return true;
     }
 
-    return _configured_fences.get() & mask;
+    return false;
 }
 
 /// get_enabled_fences - returns bitmask of enabled fences
 uint8_t AC_Fence::get_enabled_fences() const
 {
-    return _enabled_fences & present();
-}
-
-/// get_margin_ne_m - returns the fence margin in meters
-float AC_Fence::get_margin_ne_m() const
-{
-    return is_positive(_margin_ne_m.get()) ? _margin_ne_m.get() : _margin_m.get();
+    if (!_enabled && !_auto_enabled) {
+        return 0;
+    }
+    return _enabled_fences;
 }
 
 // additional checks for the polygon fence:
-bool AC_Fence::pre_arm_check_polygon(char *failure_msg, const uint8_t failure_msg_len) const
+bool AC_Fence::pre_arm_check_polygon(const char* &fail_msg) const
 {
-    if (!(_configured_fences & AC_FENCE_TYPE_POLYGON)) {
+    if (!(_enabled_fences & AC_FENCE_TYPE_POLYGON)) {
         // not enabled; all good
         return true;
     }
 
     if (! _poly_loader.loaded()) {
-        hal.util->snprintf(failure_msg, failure_msg_len, "Polygon fence(s) invalid");
+        fail_msg = "Fences invalid";
         return false;
     }
 
-    if (!_poly_loader.check_inclusion_circle_margin(get_margin_ne_m())) {
-        hal.util->snprintf(failure_msg, failure_msg_len, "Polygon fence margin is greater than inclusion circle radius");
+    if (!_poly_loader.check_inclusion_circle_margin(_margin)) {
+        fail_msg = "Margin is less than inclusion circle radius";
         return false;
     }
 
@@ -426,14 +285,14 @@ bool AC_Fence::pre_arm_check_polygon(char *failure_msg, const uint8_t failure_ms
 }
 
 // additional checks for the circle fence:
-bool AC_Fence::pre_arm_check_circle(char *failure_msg, const uint8_t failure_msg_len) const
+bool AC_Fence::pre_arm_check_circle(const char* &fail_msg) const
 {
-    if (_circle_radius_m < 0) {
-        hal.util->snprintf(failure_msg, failure_msg_len, "Invalid Circle FENCE_RADIUS value");
+    if (_circle_radius < 0) {
+        fail_msg = "Invalid FENCE_RADIUS value";
         return false;
     }
-    if (_circle_radius_m < get_margin_ne_m()) {
-        hal.util->snprintf(failure_msg, failure_msg_len, "Circle FENCE_MARGIN is greater than FENCE_RADIUS");
+    if (_circle_radius < _margin) {
+        fail_msg = "FENCE_MARGIN is less than FENCE_RADIUS";
         return false;
     }
 
@@ -441,15 +300,15 @@ bool AC_Fence::pre_arm_check_circle(char *failure_msg, const uint8_t failure_msg
 }
 
 // additional checks for the alt fence:
-bool AC_Fence::pre_arm_check_alt(char *failure_msg, const uint8_t failure_msg_len) const
+bool AC_Fence::pre_arm_check_alt(const char* &fail_msg) const
 {
-    if (_alt_max_m < 0.0f) {
-        hal.util->snprintf(failure_msg, failure_msg_len, "Invalid FENCE_ALT_MAX value");
+    if (_alt_max < 0.0f) {
+        fail_msg = "Invalid FENCE_ALT_MAX value";
         return false;
     }
 
-    if (_alt_min_m < -100.0f) {
-        hal.util->snprintf(failure_msg, failure_msg_len, "Invalid FENCE_ALT_MIN value");
+    if (_alt_min < -100.0f) {
+        fail_msg = "Invalid FENCE_ALT_MIN value";
         return false;
     }
     return true;
@@ -457,92 +316,63 @@ bool AC_Fence::pre_arm_check_alt(char *failure_msg, const uint8_t failure_msg_le
 
 
 /// pre_arm_check - returns true if all pre-takeoff checks have completed successfully
-bool AC_Fence::pre_arm_check(char *failure_msg, const uint8_t failure_msg_len) const
+bool AC_Fence::pre_arm_check(const char* &fail_msg) const
 {
+    fail_msg = nullptr;
+
     // if fences are enabled but none selected fail pre-arm check
-    if (_enabled && !present()) {
-        hal.util->snprintf(failure_msg, failure_msg_len, "Fences enabled, but none selected");
+    if (enabled() && !present()) {
+        fail_msg = "Fences enabled, but none selected";
         return false;
-    }
-    
-    // if AUTOENABLE = 1 or 2 warn now, but fail in a later release
-    // PARAMETER_CONVERSION - Added: Jul-2024 for ArduPilot-4.6
-    if (_auto_enabled == 1 || _auto_enabled == 2) {
-        static uint32_t last_autoenable_warn_ms;
-        const uint32_t now_ms = AP_HAL::millis();
-        if (now_ms - last_autoenable_warn_ms > 60000) {
-            GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "FENCE_AUTOENABLE is %u, will be removed in 4.7, use 3", unsigned(_auto_enabled));
-            last_autoenable_warn_ms = now_ms;
-        }
     }
 
     // if not enabled or not fence set-up always return true
-    if ((!enabled() && !_auto_enabled) || !_configured_fences) {
+    if ((!_enabled && !_auto_enabled) || !_enabled_fences) {
         return true;
     }
 
     // if we have horizontal limits enabled, check we can get a
     // relative position from the AHRS
-    if ((_configured_fences & AC_FENCE_TYPE_CIRCLE) ||
-        (_configured_fences & AC_FENCE_TYPE_POLYGON)) {
+    if ((_enabled_fences & AC_FENCE_TYPE_CIRCLE) ||
+        (_enabled_fences & AC_FENCE_TYPE_POLYGON)) {
         Vector2f position;
         if (!AP::ahrs().get_relative_position_NE_home(position)) {
-            hal.util->snprintf(failure_msg, failure_msg_len, "Fence requires position");
+            fail_msg = "Fence requires position";
             return false;
         }
     }
 
-    if (!pre_arm_check_polygon(failure_msg, failure_msg_len)) {
+    if (!pre_arm_check_polygon(fail_msg)) {
         return false;
     }
 
-    if (!pre_arm_check_circle(failure_msg, failure_msg_len)) {
+    if (!pre_arm_check_circle(fail_msg)) {
         return false;
     }
 
-    if (!pre_arm_check_alt(failure_msg, failure_msg_len)) {
+    if (!pre_arm_check_alt(fail_msg)) {
         return false;
-    }
-
-    auto breached_fences = _breached_fences;
-    if (auto_enabled() == AC_Fence::AutoEnable::ONLY_WHEN_ARMED) {
-        Location loc;
-        if (!AP::ahrs().get_location(loc)) {
-            hal.util->snprintf(failure_msg, failure_msg_len, "Fence requires position");
-            return false;
-        }
-        if (_poly_loader.breached(loc)) {
-            breached_fences |= AC_FENCE_TYPE_POLYGON;
-        }
     }
 
     // check no limits are currently breached
-    if (breached_fences) {
-        char msg[MAVLINK_MSG_STATUSTEXT_FIELD_TEXT_LEN+1];
-        ExpandingString e(msg, MAVLINK_MSG_STATUSTEXT_FIELD_TEXT_LEN+1);
-        AC_Fence::get_fence_names(_breached_fences, e);
-        hal.util->snprintf(failure_msg, failure_msg_len, "Vehicle breaching %s", e.get_writeable_string());
+    if (_breached_fences) {
+        fail_msg =  "vehicle outside fence";
         return false;
     }
 
     // validate FENCE_MARGIN parameter range
-    if (_margin_m < 0.0f) {
-        hal.util->snprintf(failure_msg, failure_msg_len, "Invalid FENCE_MARGIN value");
+    if (_margin < 0.0f) {
+        fail_msg = "Invalid FENCE_MARGIN value";
         return false;
     }
 
-    if (_margin_ne_m < 0.0f) {
-        hal.util->snprintf(failure_msg, failure_msg_len, "Invalid FENCE_MARGIN_XY value");
+    if (_alt_max < _alt_min) {
+        fail_msg =  "FENCE_ALT_MAX < FENCE_ALT_MIN";
         return false;
     }
 
-    if (_alt_max_m < _alt_min_m) {
-        hal.util->snprintf(failure_msg, failure_msg_len, "FENCE_ALT_MAX < FENCE_ALT_MIN");
-        return false;
-    }
-
-    if (_alt_max_m - _alt_min_m <= 2.0f * _margin_m) {
-        hal.util->snprintf(failure_msg, failure_msg_len, "FENCE_MARGIN too big");
+    if (_alt_max - _alt_min <= 2.0f * _margin) {
+        fail_msg =  "FENCE_MARGIN too big";
         return false;
     }
 
@@ -556,38 +386,34 @@ bool AC_Fence::pre_arm_check(char *failure_msg, const uint8_t failure_msg_len) c
 bool AC_Fence::check_fence_alt_max()
 {
     // altitude fence check
-    if (!(get_enabled_fences() & AC_FENCE_TYPE_ALT_MAX)) {
+    if (!(_enabled_fences & AC_FENCE_TYPE_ALT_MAX)) {
         // not enabled; no breach
         return false;
     }
 
-    float curr_alt_d_m;
-    AP::ahrs().get_relative_position_D_home(curr_alt_d_m);
-    const float _curr_alt_u_m = -curr_alt_d_m; // translate Down to Up
-
-    // record distance above/below breach
-    _alt_max_breach_distance_m = _curr_alt_u_m - _alt_max_m;
+    AP::ahrs().get_relative_position_D_home(_curr_alt);
+    _curr_alt = -_curr_alt; // translate Down to Up
 
     // check if we are over the altitude fence
-    if (_curr_alt_u_m >= _alt_max_m) {
+    if (_curr_alt >= _alt_max) {
+
+        // record distance above breach
+        _alt_max_breach_distance = _curr_alt - _alt_max;
+
         // check for a new breach or a breach of the backup fence
         if (!(_breached_fences & AC_FENCE_TYPE_ALT_MAX) ||
-            (!is_zero(_alt_max_backup_m) && _curr_alt_u_m >= _alt_max_backup_m)) {
+            (!is_zero(_alt_max_backup) && _curr_alt >= _alt_max_backup)) {
 
             // new breach
             record_breach(AC_FENCE_TYPE_ALT_MAX);
 
             // create a backup fence 20m higher up
-            _alt_max_backup_m = _curr_alt_u_m + AC_FENCE_ALT_MAX_BACKUP_DISTANCE;
+            _alt_max_backup = _curr_alt + AC_FENCE_ALT_MAX_BACKUP_DISTANCE;
             // new breach
             return true;
         }
         // old breach
         return false;
-    } else if (_curr_alt_u_m >= get_safe_alt_max_m()) {
-        record_margin_breach(AC_FENCE_TYPE_ALT_MAX);
-    } else {
-        clear_margin_breach(AC_FENCE_TYPE_ALT_MAX);
     }
 
     // not breached
@@ -595,7 +421,8 @@ bool AC_Fence::check_fence_alt_max()
     // clear max alt breach if present
     if ((_breached_fences & AC_FENCE_TYPE_ALT_MAX) != 0) {
         clear_breach(AC_FENCE_TYPE_ALT_MAX);
-        _alt_max_backup_m = 0.0f;
+        _alt_max_backup = 0.0f;
+        _alt_max_breach_distance = 0.0f;
     }
 
     return false;
@@ -607,40 +434,34 @@ bool AC_Fence::check_fence_alt_max()
 bool AC_Fence::check_fence_alt_min()
 {
     // altitude fence check
-    if (!(get_enabled_fences() & AC_FENCE_TYPE_ALT_MIN)) {
+    if (!(_enabled_fences & AC_FENCE_TYPE_ALT_MIN)) {
         // not enabled; no breach
         return false;
     }
 
-    float curr_alt_d_m;
-    AP::ahrs().get_relative_position_D_home(curr_alt_d_m);
-    const float _curr_alt_u_m = -curr_alt_d_m; // translate Down to Up
-
-    // record distance above/below breach
-    _alt_min_breach_distance_m = _alt_min_m - _curr_alt_u_m;
+    AP::ahrs().get_relative_position_D_home(_curr_alt);
+    _curr_alt = -_curr_alt; // translate Down to Up
 
     // check if we are under the altitude fence
-    if (_curr_alt_u_m <= _alt_min_m) {
+    if (_curr_alt <= _alt_min) {
 
+        // record distance below breach
+        _alt_min_breach_distance = _alt_min - _curr_alt;
 
         // check for a new breach or a breach of the backup fence
         if (!(_breached_fences & AC_FENCE_TYPE_ALT_MIN) ||
-            (!is_zero(_alt_min_backup_m) && _curr_alt_u_m <= _alt_min_backup_m)) {
+            (!is_zero(_alt_min_backup) && _curr_alt <= _alt_min_backup)) {
 
             // new breach
             record_breach(AC_FENCE_TYPE_ALT_MIN);
 
             // create a backup fence 20m lower down
-            _alt_min_backup_m = _curr_alt_u_m - AC_FENCE_ALT_MIN_BACKUP_DISTANCE;
+            _alt_min_backup = _curr_alt - AC_FENCE_ALT_MIN_BACKUP_DISTANCE;
             // new breach
             return true;
         }
         // old breach
         return false;
-    } else if (_curr_alt_u_m <= get_safe_alt_min_m()) {
-        record_margin_breach(AC_FENCE_TYPE_ALT_MIN);
-    } else {
-        clear_margin_breach(AC_FENCE_TYPE_ALT_MIN);
     }
 
     // not breached
@@ -648,36 +469,9 @@ bool AC_Fence::check_fence_alt_min()
     // clear min alt breach if present
     if ((_breached_fences & AC_FENCE_TYPE_ALT_MIN) != 0) {
         clear_breach(AC_FENCE_TYPE_ALT_MIN);
-        _alt_min_backup_m = 0.0f;
+        _alt_min_backup = 0.0f;
+        _alt_min_breach_distance = 0.0f;
     }
-
-    return false;
-}
-
-
-/// auto enable fence floor
-bool AC_Fence::auto_enable_fence_floor()
-{
-    // altitude fence check
-    if (!(_configured_fences & AC_FENCE_TYPE_ALT_MIN)       // not configured
-        || (get_enabled_fences() & AC_FENCE_TYPE_ALT_MIN)   // already enabled
-        || _min_alt_state == MinAltState::MANUALLY_DISABLED // user has manually disabled the fence
-        || (!_enabled && (auto_enabled() == AC_Fence::AutoEnable::ALWAYS_DISABLED
-            || auto_enabled() == AutoEnable::ENABLE_ON_AUTO_TAKEOFF))) {
-        // not enabled
-        return false;
-    }
-
-    float _curr_alt_d_m;
-    AP::ahrs().get_relative_position_D_home(_curr_alt_d_m);
-    const float _curr_alt_u_m = -_curr_alt_d_m; // translate Down to Up
-
-    // check if we are over the altitude fence
-    if (!floor_enabled() && _curr_alt_u_m >= get_safe_alt_min_m()) {
-        enable(true, AC_FENCE_TYPE_ALT_MIN, false);
-        GCS_SEND_TEXT(MAV_SEVERITY_NOTICE, "Min Alt fence enabled (auto enable)");
-        return true;
-    } 
 
     return false;
 }
@@ -687,26 +481,16 @@ bool AC_Fence::auto_enable_fence_floor()
 // inclusions zones
 bool AC_Fence::check_fence_polygon()
 {
-    if (!(get_enabled_fences() & AC_FENCE_TYPE_POLYGON)) {
-        // not enabled; no breach
-        clear_breach(AC_FENCE_TYPE_POLYGON);
-        return false;
-    }
-
     const bool was_breached = _breached_fences & AC_FENCE_TYPE_POLYGON;
-
-    if (_last_fence_check_loc_valid && _poly_loader.breached(_last_fence_check_loc, _polygon_breach_distance_m, _polygon_nearest_point)) {
+    const bool breached = ((_enabled_fences & AC_FENCE_TYPE_POLYGON) &&
+                           _poly_loader.breached());
+    if (breached) {
         if (!was_breached) {
             record_breach(AC_FENCE_TYPE_POLYGON);
             return true;
         }
         return false;
-    } else if (_polygon_breach_distance_m < 0 && fabsf(_polygon_breach_distance_m) < get_margin_ne_m()) {
-        record_margin_breach(AC_FENCE_TYPE_POLYGON);
-    } else {
-        clear_margin_breach(AC_FENCE_TYPE_POLYGON);
     }
-
     if (was_breached) {
         clear_breach(AC_FENCE_TYPE_POLYGON);
     }
@@ -719,7 +503,7 @@ bool AC_Fence::check_fence_polygon()
 /// fence is breached.
 bool AC_Fence::check_fence_circle()
 {
-    if (!(get_enabled_fences() & AC_FENCE_TYPE_CIRCLE)) {
+    if (!(_enabled_fences & AC_FENCE_TYPE_CIRCLE)) {
         // not enabled; no breach
         return false;
     }
@@ -727,36 +511,25 @@ bool AC_Fence::check_fence_circle()
     Vector2f home;
     if (AP::ahrs().get_relative_position_NE_home(home)) {
         // we (may) remain breached if we can't update home
-        _home_distance_m = home.length();
-
-        if (is_zero(home.length_squared())) {
-            _circle_breach_direction.x = _circle_radius_m;
-            _circle_breach_direction.y = 0.0f;
-        } else {
-            _circle_breach_direction = home.normalized() * _circle_radius_m.get()  - home;
-        }
+        _home_distance = home.length();
     }
 
-    // record distance outside/inside the fence
-    _circle_breach_distance_m = _home_distance_m - _circle_radius_m;
-
     // check if we are outside the fence
-    if (_home_distance_m >= _circle_radius_m) {
+    if (_home_distance >= _circle_radius) {
+
+        // record distance outside the fence
+        _circle_breach_distance = _home_distance - _circle_radius;
 
         // check for a new breach or a breach of the backup fence
         if (!(_breached_fences & AC_FENCE_TYPE_CIRCLE) ||
-            (!is_zero(_circle_radius_backup_m) && _home_distance_m >= _circle_radius_backup_m)) {
+            (!is_zero(_circle_radius_backup) && _home_distance >= _circle_radius_backup)) {
             // new breach
             // create a backup fence 20m or 100m further out
             record_breach(AC_FENCE_TYPE_CIRCLE);
-            _circle_radius_backup_m = _home_distance_m + AC_FENCE_CIRCLE_RADIUS_BACKUP_DISTANCE;
+            _circle_radius_backup = _home_distance + AC_FENCE_CIRCLE_RADIUS_BACKUP_DISTANCE;
             return true;
         }
         return false;
-    } else if (_home_distance_m >= _circle_radius_m - get_margin_ne_m()) {
-        record_margin_breach(AC_FENCE_TYPE_CIRCLE);
-    } else {
-        clear_margin_breach(AC_FENCE_TYPE_CIRCLE);
     }
 
     // not currently breached
@@ -764,7 +537,8 @@ bool AC_Fence::check_fence_circle()
     // clear circle breach if present
     if (_breached_fences & AC_FENCE_TYPE_CIRCLE) {
         clear_breach(AC_FENCE_TYPE_CIRCLE);
-        _circle_radius_backup_m = 0.0f;
+        _circle_radius_backup = 0.0f;
+        _circle_breach_distance = 0.0f;
     }
 
     return false;
@@ -772,108 +546,22 @@ bool AC_Fence::check_fence_circle()
 
 
 /// check - returns bitmask of fence types breached (if any)
-uint8_t AC_Fence::check(bool disable_auto_fences)
+uint8_t AC_Fence::check()
 {
     uint8_t ret = 0;
-    uint8_t disabled_fences = disable_auto_fences ? get_auto_disable_fences() : 0;
-    uint8_t fences_to_disable = disabled_fences & _enabled_fences;
 
     // clear any breach from a non-enabled fence
-    clear_breach(~_configured_fences);
-    // clear any breach from disabled fences
-    clear_breach(fences_to_disable);
-    // clear any margin breach from a non-enabled fence
-    clear_margin_breach(~_configured_fences);
-    // clear any marginbreach from disabled fences
-    clear_margin_breach(fences_to_disable);
+    clear_breach(~_enabled_fences);
 
-    if (_min_alt_state == MinAltState::MANUALLY_ENABLED) {
-        // if user has manually enabled the min-alt fence then don't auto-disable
-        fences_to_disable &= ~AC_FENCE_TYPE_ALT_MIN;
-    }
-
-    // report on any fences that were auto-disabled
-    if (fences_to_disable) {
-        print_fence_message("auto-disabled", fences_to_disable);
-    }
-
-#if 0
-    /*
-      this debug log message is very useful both when developing tests
-      and doing manual SITL fence testing
-     */
-    {
-        float _curr_alt_d_m;
-        AP::ahrs().get_relative_position_D_home(_curr_alt_d_m);
-
-        // @LoggerMessage: FENC
-        // @Description: Fence status - development diagnostic message
-        // @Field: TimeUS: Time since system startup
-        // @Field: EN: bitmask of enabled fences
-        // @Field: AE: bitmask of automatically enabled fences
-        // @Field: CF: bitmask of configured-in-parameters fences
-        // @Field: EF: bitmask of enabled fences
-        // @Field: DF: bitmask of currently disabled fences
-        // @Field: Alt: current vehicle altitude
-        AP::logger().WriteStreaming("FENC", "TimeUS,EN,AE,CF,EF,DF,Alt", "QIIIIIf",
-                                    AP_HAL::micros64(),
-                                    enabled(),
-                                    _auto_enabled,
-                                    _configured_fences,
-                                    get_enabled_fences(),
-                                    disabled_fences,
-                                    _curr_alt_d_m*-1);
-    }
-#endif
-    
     // return immediately if disabled
-    if ((!enabled() && !_auto_enabled && !(_configured_fences & AC_FENCE_TYPE_ALT_MIN)) || !_configured_fences) {
+    if ((!_enabled && !_auto_enabled) || !_enabled_fences) {
         return 0;
-    }
-
-    // take lock inside critical section
-    if (!_poly_loader.get_loaded_fence_semaphore().take_nonblocking()) {
-        return 0;
-    }
-
-    // disable the (temporarily) disabled fences
-    enable(false, disabled_fences, false);
-
-    // update the location at the time the check was made
-    _last_fence_check_loc_valid = AP::ahrs().get_location(_last_fence_check_loc);
-
-    // maximum altitude fence check
-    if (!(disabled_fences & AC_FENCE_TYPE_ALT_MAX) && check_fence_alt_max()) {
-        ret |= AC_FENCE_TYPE_ALT_MAX;
-    }
-
-    // minimum altitude fence check, do this before auto-disabling (e.g. because falling)
-    // so that any action can be taken
-    if (!(disabled_fences & AC_FENCE_TYPE_ALT_MIN) && check_fence_alt_min()) {
-        ret |= AC_FENCE_TYPE_ALT_MIN;
-    }
-
-    // auto enable floor unless auto enable on auto takeoff has been set (which means other behaviour is required)
-    if (!(disabled_fences & AC_FENCE_TYPE_ALT_MIN)) {
-        auto_enable_fence_floor();
-    }
-
-    // circle fence check
-    if (!(disabled_fences & AC_FENCE_TYPE_CIRCLE) && check_fence_circle()) {
-        ret |= AC_FENCE_TYPE_CIRCLE;
-    }
-
-    // polygon fence check
-    if (!(disabled_fences & AC_FENCE_TYPE_POLYGON) && check_fence_polygon()) {
-        ret |= AC_FENCE_TYPE_POLYGON;
     }
 
     // check if pilot is attempting to recover manually
-    // this is done last so that _breached_fences is correct
     if (_manual_recovery_start_ms != 0) {
         // we ignore any fence breaches during the manual recovery period which is about 10 seconds
         if ((AP_HAL::millis() - _manual_recovery_start_ms) < AC_FENCE_MANUAL_RECOVERY_TIME_MIN) {
-            _poly_loader.get_loaded_fence_semaphore().give();
             return 0;
         }
         // recovery period has passed so reset manual recovery time
@@ -881,7 +569,25 @@ uint8_t AC_Fence::check(bool disable_auto_fences)
         _manual_recovery_start_ms = 0;
     }
 
-    _poly_loader.get_loaded_fence_semaphore().give();
+    // maximum altitude fence check
+    if (check_fence_alt_max()) {
+        ret |= AC_FENCE_TYPE_ALT_MAX;
+    }
+
+    // minimum altitude fence check
+    if (_floor_enabled && check_fence_alt_min()) {
+        ret |= AC_FENCE_TYPE_ALT_MIN;
+    }
+
+    // circle fence check
+    if (check_fence_circle()) {
+        ret |= AC_FENCE_TYPE_CIRCLE;
+    }
+
+    // polygon fence check
+    if (check_fence_polygon()) {
+        ret |= AC_FENCE_TYPE_POLYGON;
+    }
 
     // return any new breaches that have occurred
     return ret;
@@ -894,7 +600,7 @@ bool AC_Fence::check_destination_within_fence(const Location& loc)
     if ((get_enabled_fences() & AC_FENCE_TYPE_ALT_MAX)) {
         int32_t alt_above_home_cm;
         if (loc.get_alt_cm(Location::AltFrame::ABOVE_HOME, alt_above_home_cm)) {
-            if ((alt_above_home_cm * 0.01f) > _alt_max_m) {
+            if ((alt_above_home_cm * 0.01f) > _alt_max) {
                 return false;
             }
         }
@@ -904,7 +610,7 @@ bool AC_Fence::check_destination_within_fence(const Location& loc)
     if ((get_enabled_fences() & AC_FENCE_TYPE_ALT_MIN)) {
         int32_t alt_above_home_cm;
         if (loc.get_alt_cm(Location::AltFrame::ABOVE_HOME, alt_above_home_cm)) {
-            if ((alt_above_home_cm * 0.01f) < _alt_min_m) {
+            if ((alt_above_home_cm * 0.01f) < _alt_min) {
                 return false;
             }
         }
@@ -912,7 +618,7 @@ bool AC_Fence::check_destination_within_fence(const Location& loc)
 
     // Circular fence check
     if ((get_enabled_fences() & AC_FENCE_TYPE_CIRCLE)) {
-        if (AP::ahrs().get_home().get_distance(loc) > _circle_radius_m) {
+        if (AP::ahrs().get_home().get_distance(loc) > _circle_radius) {
             return false;
         }
     }
@@ -951,109 +657,28 @@ void AC_Fence::record_breach(uint8_t fence_type)
     _breached_fences |= fence_type;
 }
 
-/// record_margin_breach - update margin_breach bitmask, time and count
-void AC_Fence::record_margin_breach(uint8_t fence_type)
-{
-    // if we haven't already breached a margin limit, update the breach time
-    const uint32_t now = AP_HAL::millis();
-
-    bool notify_margin_breach = false;
-
-    if (option_enabled(OPTIONS::NOTIFY_MARGIN_BREACH)) {
-        if ((!is_zero(_notify_freq)
-            && AP_HAL::timeout_expired(_last_margin_breach_notify_sent_ms, now,
-                                       uint32_t(roundf(1000.0f / _notify_freq))))
-            || !(_breached_fence_margins & fence_type)) {
-            notify_margin_breach = true;
-        }
-    }
-
-    if (!(_breached_fence_margins & fence_type)) {
-        _margin_breach_time = now;
-    }
-
-    // update bitmask
-    _breached_fence_margins |= fence_type;
-
-    // emit a message indicated we're newly-breached, but not too often
-    if (notify_margin_breach) {
-        _last_margin_breach_notify_sent_ms = now;
-        char msg[MAVLINK_MSG_STATUSTEXT_FIELD_TEXT_LEN+1];
-        ExpandingString e(msg, MAVLINK_MSG_STATUSTEXT_FIELD_TEXT_LEN+1);
-        AC_Fence::get_fence_names(_breached_fence_margins, e);
-        GCS_SEND_TEXT(MAV_SEVERITY_NOTICE, "%s in %.1fm", e.get_writeable_string(), fabsf(get_breach_distance(_breached_fence_margins)));
-    }
-}
-
-/// clear_breach - update breach bitmask
+/// clear_breach - update breach bitmask, time and count
 void AC_Fence::clear_breach(uint8_t fence_type)
 {
     _breached_fences &= ~fence_type;
 }
 
-/// clear_margin_breach - update margin reach bitmask
-void AC_Fence::clear_margin_breach(uint8_t fence_type)
-{
-    if (_breached_fence_margins & fence_type) {
-        if (option_enabled(OPTIONS::NOTIFY_MARGIN_BREACH)) {
-            print_fence_message("cleared margin breach", fence_type);
-        }
-    }
-
-    _breached_fence_margins &= ~fence_type;
-}
-
 /// get_breach_distance - returns maximum distance in meters outside
-/// negative values mean distance in meters inside
 /// of the given fences.  fence_type is a bitmask here.
 float AC_Fence::get_breach_distance(uint8_t fence_type) const
 {
-    fence_type = fence_type & present();
-    float max_m = -FLT_MAX;
+    float max = 0.0f;
 
     if (fence_type & AC_FENCE_TYPE_ALT_MAX) {
-        max_m = MAX(_alt_max_breach_distance_m, max_m);
+        max = MAX(_alt_max_breach_distance, max);
     }
     if (fence_type & AC_FENCE_TYPE_ALT_MIN) {
-        max_m = MAX(_alt_min_breach_distance_m, max_m);
+        max = MAX(_alt_min_breach_distance, max);
     }
     if (fence_type & AC_FENCE_TYPE_CIRCLE) {
-        max_m = MAX(_circle_breach_distance_m, max_m);
+        max = MAX(_circle_breach_distance, max);
     }
-    if (fence_type & AC_FENCE_TYPE_POLYGON) {
-        max_m = MAX(_polygon_breach_distance_m, max_m);
-    }
-    return max_m;
-}
-
-/// get_breach_direction - returns direction to the closest fence breach in NED frame.
-/// fence_check_pos is the absolute position when the check was made.
-///  fence_type is a bitmask here.
-bool AC_Fence::get_breach_direction_NED(uint8_t fence_type, Vector3f& direction_to_closest, Location& fence_check_pos) const
-{
-    fence_type = fence_type & present();
-    if (_last_fence_check_loc_valid) {
-        fence_check_pos = _last_fence_check_loc;
-    }
-    float closest_m = FLT_MAX;
-
-    if (fence_type & AC_FENCE_TYPE_ALT_MAX && fabsf(_alt_max_breach_distance_m) < closest_m) {
-        direction_to_closest = Vector3f{0, 0, _alt_max_breach_distance_m};
-        closest_m = fabsf(_alt_max_breach_distance_m);
-    }
-    if (fence_type & AC_FENCE_TYPE_ALT_MIN && fabsf(_alt_min_breach_distance_m) < closest_m) {
-        direction_to_closest = Vector3f{0, 0, -_alt_min_breach_distance_m};
-        closest_m = fabsf(_alt_min_breach_distance_m);
-    }
-    if (fence_type & AC_FENCE_TYPE_CIRCLE && fabsf(_circle_breach_distance_m) < closest_m) {
-        direction_to_closest = Vector3f{_circle_breach_direction.x, _circle_breach_direction.y, 0};
-        closest_m = fabsf(_circle_breach_distance_m);
-    }
-    if (fence_type & AC_FENCE_TYPE_POLYGON && fabsf(_polygon_breach_distance_m) < closest_m) {
-        direction_to_closest = Vector3f{_polygon_nearest_point.x, _polygon_nearest_point.y, 0};
-        closest_m = fabsf(_polygon_breach_distance_m);
-    }
-    return _last_fence_check_loc_valid;
+    return max;
 }
 
 /// manual_recovery_start - caller indicates that pilot is re-taking manual control so fence should be disabled for 10 seconds
@@ -1067,8 +692,6 @@ void AC_Fence::manual_recovery_start()
 
     // record time pilot began manual recovery
     _manual_recovery_start_ms = AP_HAL::millis();
-
-    GCS_SEND_TEXT(MAV_SEVERITY_INFO, "Manual recovery started");
 }
 
 // methods for mavlink SYS_STATUS message (send_sys_status)
@@ -1082,11 +705,11 @@ bool AC_Fence::sys_status_enabled() const
     if (!sys_status_present()) {
         return false;
     }
-    if (_action == Action::REPORT_ONLY) {
+    if (_action == AC_FENCE_ACTION_REPORT_ONLY) {
         return false;
     }
     // Fence is only enabled when the flag is enabled
-    return enabled();
+    return _enabled;
 }
 
 bool AC_Fence::sys_status_failed() const
@@ -1116,28 +739,22 @@ const AP_Param::GroupInfo AC_Fence::var_info[] = { AP_GROUPEND };
 
 AC_Fence::AC_Fence() {};
 
-uint8_t AC_Fence::enable(bool value, uint8_t fence_types, bool update_auto_enable) { return 0; }
+void AC_Fence::enable(bool value) {};
 
-void AC_Fence::enable_floor() {}
-void AC_Fence::disable_floor() {}
-void AC_Fence::update() {}
+void AC_Fence::disable_floor() {};
 
-void AC_Fence::auto_enable_fence_after_takeoff() {}
-void AC_Fence::auto_enable_fence_on_arming() {}
-void AC_Fence::auto_disable_fence_on_disarming() {}
+void AC_Fence::auto_enable_fence_after_takeoff() {};
+void AC_Fence::auto_disable_fence_for_landing() {};
 
-uint8_t AC_Fence::present() const { return 0; }
+bool AC_Fence::present() const { return false; }
 
 uint8_t AC_Fence::get_enabled_fences() const { return 0; }
 
-bool AC_Fence::pre_arm_check(char *failure_msg, const uint8_t failure_msg_len) const  { return true; }
+bool AC_Fence::pre_arm_check(const char* &fail_msg) const  { return true; }
 
-uint8_t AC_Fence::check(bool disable_auto_fences) { return 0; }
+uint8_t AC_Fence::check() { return 0; }
 bool AC_Fence::check_destination_within_fence(const Location& loc) { return true; }
 float AC_Fence::get_breach_distance(uint8_t fence_type) const { return 0.0; }
-bool AC_Fence::get_breach_direction_NED(uint8_t fence_type, Vector3f& direction, Location& fence_check_pos) const { return false; }
-void AC_Fence::get_fence_names(uint8_t fences, ExpandingString& msg) { }
-void AC_Fence::print_fence_message(const char* msg, uint8_t fences) const {}
 
 void AC_Fence::manual_recovery_start() {}
 

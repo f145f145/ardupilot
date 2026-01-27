@@ -25,11 +25,14 @@
 #include "SRV_Channel.h"
 #include <AP_Logger/AP_Logger.h>
 #include <AP_KDECAN/AP_KDECAN.h>
+#include <GCS_MAVLink/GCS.h>
+#include <AP_PiccoloCAN/AP_PiccoloCAN.h>
 
 #if HAL_MAX_CAN_PROTOCOL_DRIVERS
   #include <AP_CANManager/AP_CANManager.h>
   #include <AP_DroneCAN/AP_DroneCAN.h>
-  #include <AP_PiccoloCAN/AP_PiccoloCAN.h>
+  //#include <AP_PiccoloCAN/AP_PiccoloCAN.h>
+  #include <AP_PropellerCAN/AP_PropellerCAN.h>
 #endif
 
 #if NUM_SERVO_CHANNELS == 0
@@ -41,7 +44,27 @@ extern const AP_HAL::HAL& hal;
 SRV_Channel *SRV_Channels::channels;
 SRV_Channels *SRV_Channels::_singleton;
 
+#if AP_VOLZ_ENABLED
+AP_Volz_Protocol *SRV_Channels::volz_ptr;
+#endif
+
+#if AP_SBUSOUTPUT_ENABLED
+AP_SBusOut *SRV_Channels::sbus_ptr;
+#endif
+
+#if AP_ROBOTISSERVO_ENABLED
+AP_RobotisServo *SRV_Channels::robotis_ptr;
+#endif
+
+#if AP_FETTEC_ONEWIRE_ENABLED
+AP_FETtecOneWire *SRV_Channels::fetteconwire_ptr;
+#endif
+
 uint16_t SRV_Channels::override_counter[NUM_SERVO_CHANNELS];
+
+#if HAL_SUPPORT_RCOUT_SERIAL
+AP_BLHeli *SRV_Channels::blheli_ptr;
+#endif
 
 uint32_t SRV_Channels::disabled_mask;
 uint32_t SRV_Channels::digital_mask;
@@ -209,7 +232,7 @@ const AP_Param::GroupInfo SRV_Channels::var_info[] = {
     // @Param: _DSHOT_ESC
     // @DisplayName: Servo DShot ESC type
     // @Description: DShot ESC type for all outputs. The ESC type affects the range of DShot commands available and the bit widths used. None means that no dshot commands will be executed. Some ESC types support Extended DShot Telemetry (EDT) which allows telemetry other than RPM data to be returned when using bi-directional dshot. If you enable EDT you must install EDT capable firmware for correct operation.
-    // @Values: 0:None,1:BLHeli32/Kiss/AM32,2:BLHeli_S/BlueJay,3:BLHeli32/AM32/Kiss+EDT,4:BLHeli_S/BlueJay+EDT
+    // @Values: 0:None,1:BLHeli32/Kiss,2:BLHeli_S,3:BLHeli32/Kiss+EDT,4:BLHeli_S+EDT
     // @User: Advanced
     AP_GROUPINFO("_DSHOT_ESC",  24, SRV_Channels, dshot_esc_type, 0),
 
@@ -359,16 +382,40 @@ SRV_Channels::SRV_Channels(void)
         }
 #endif
     }
+
+#if AP_FETTEC_ONEWIRE_ENABLED
+    fetteconwire_ptr = &fetteconwire;
+#endif
+
+#if AP_VOLZ_ENABLED
+    volz_ptr = &volz;
+#endif
+
+#if AP_SBUSOUTPUT_ENABLED
+    sbus_ptr = &sbus;
+#endif
+
+#if AP_ROBOTISSERVO_ENABLED
+    robotis_ptr = &robotis;
+#endif // AP_ROBOTISSERVO_ENABLED
+
+#if HAL_SUPPORT_RCOUT_SERIAL
+    blheli_ptr = &blheli;
+#endif
 }
 
 // SRV_Channels initialization
 void SRV_Channels::init(uint32_t motor_mask, AP_HAL::RCOutput::output_mode mode)
 {
+   
+   //  push();
     // initialize BLHeli late so that all of the masks it might setup don't get trodden on by motor initialization
 #if HAL_SUPPORT_RCOUT_SERIAL
-    blheli.init(motor_mask, mode);
+ 
+    blheli_ptr->init(motor_mask, mode);
 #endif
 #ifndef HAL_BUILD_AP_PERIPH
+ 
     hal.rcout->set_dshot_rate(_singleton->dshot_rate, AP::scheduler().get_loop_rate_hz());
 #endif
 }
@@ -401,6 +448,7 @@ void SRV_Channels::setup_failsafe_trim_all_non_motors(void)
 void SRV_Channels::calc_pwm(void)
 {
     // slew rate limit functions
+    
     for (slew_list *slew = _slew; slew; slew = slew->next) {
         if (is_positive(slew->max_change)) {
             // treat negative or zero slew rate as disabled
@@ -434,17 +482,6 @@ void SRV_Channels::set_output_pwm_chan(uint8_t chan, uint16_t value)
     }
 }
 
-// get output value for a specific channel as a pwm value
-bool SRV_Channels::get_output_pwm_chan(uint8_t chan, uint16_t &value)
-{
-    if (chan >= NUM_SERVO_CHANNELS) {
-        return false;
-    }
-    value = channels[chan].get_output_pwm();
-    return true;
-}
-
-#if AP_SCRIPTING_ENABLED && AP_SCHEDULER_ENABLED
 // set output value for a specific function channel as a pwm value with loop based timeout
 // timeout_ms of zero will clear override of the channel
 // minimum override is 1 MAIN_LOOP
@@ -470,7 +507,6 @@ void SRV_Channels::set_output_pwm_chan_timeout(uint8_t chan, uint16_t value, uin
         }
     }
 }
-#endif  // AP_SCRIPTING_ENABLED
 
 /*
   wrapper around hal.rcout->cork()
@@ -485,30 +521,34 @@ void SRV_Channels::cork()
  */
 void SRV_Channels::push()
 {
+    
     hal.rcout->push();
-
+if (hal.rcout == nullptr) {
+        gcs().send_text(MAV_SEVERITY_ERROR, "hal.rcout is null!"); // 新增
+        return;
+    }
 #if AP_VOLZ_ENABLED
     // give volz library a chance to update
-    volz.update();
+    volz_ptr->update();
 #endif
 
 #if AP_SBUSOUTPUT_ENABLED
     // give sbus library a chance to update
-    sbus.update();
+    sbus_ptr->update();
 #endif
 
 #if AP_ROBOTISSERVO_ENABLED
     // give robotis library a chance to update
-    robotis.update();
+    robotis_ptr->update();
 #endif
 
 #if HAL_SUPPORT_RCOUT_SERIAL
     // give blheli telemetry a chance to update
-    blheli.update_telemetry();
+    blheli_ptr->update_telemetry();
 #endif
 
 #if AP_FETTEC_ONEWIRE_ENABLED
-    fetteconwire.update();
+    fetteconwire_ptr->update();
 #endif
 
 #if AP_KDECAN_ENABLED
@@ -530,16 +570,28 @@ void SRV_Channels::push()
                 ap_dronecan->SRV_push_servos();
                 break;
             }
-#if AP_PICCOLOCAN_ENABLED
+#if HAL_PICCOLO_CAN_ENABLE
+           //gcs().send_text(MAV_SEVERITY_INFO, "61");
             case AP_CAN::Protocol::PiccoloCAN: {
                 AP_PiccoloCAN *ap_pcan = AP_PiccoloCAN::get_pcan(i);
+              
+                if (ap_pcan == nullptr) {
+                  
+                    continue;
+                }
+                // gcs().send_text(MAV_SEVERITY_ERROR, "PiccoloCAN get_pcan(%u) return null", i);
+                ap_pcan->update();
+                break;
+            }
+#endif      
+              case AP_CAN::Protocol::PropellerCAN: {
+                AP_PropellerCAN *ap_pcan = AP_PropellerCAN::get_pcan(i);
                 if (ap_pcan == nullptr) {
                     continue;
                 }
                 ap_pcan->update();
                 break;
             }
-#endif
             case AP_CAN::Protocol::None:
             default:
                 break;
@@ -555,12 +607,13 @@ void SRV_Channels::zero_rc_outputs()
      * send an invalid signal to all channels to prevent
      * undesired/unexpected behavior
      */
-    auto &srv = AP::srv();
-    srv.cork();
+    
+    cork();
+  
     for (uint8_t i=0; i<NUM_SERVO_CHANNELS; i++) {
         hal.rcout->write(i, 0);
     }
-    srv.push();
+    push();
 }
 
 /*
@@ -590,12 +643,3 @@ void SRV_Channels::set_emergency_stop(bool state) {
 #endif
     emergency_stop = state;
 }
-
-namespace AP {
-
-SRV_Channels &srv()
-{
-    return *SRV_Channels::get_singleton();
-}
-
-};

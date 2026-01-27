@@ -55,7 +55,6 @@ const AP_Param::GroupInfo AP_AdvancedFailsafe::var_info[] = {
     // @Description: This sets a digital output pin which is cycled at 10Hz when termination is not activated. Note that if a FS_TERM_PIN is set then the heartbeat pin will continue to cycle at 10Hz when termination is activated, to allow the termination board to distinguish between autopilot crash and termination. Some common values are given, but see the Wiki's "GPIOs" page for how to determine the pin number for a given autopilot.
     // @User: Advanced
     // @Values: -1:Disabled,49:BB Blue GP0 pin 4,50:AUXOUT1,51:AUXOUT2,52:AUXOUT3,53:AUXOUT4,54:AUXOUT5,55:AUXOUT6,57:BB Blue GP0 pin 3,113:BB Blue GP0 pin 6,116:BB Blue GP0 pin 5
-    // @Range: -1 127
     AP_GROUPINFO("HB_PIN",      1, AP_AdvancedFailsafe, _heartbeat_pin, -1),
 
     // @Param: WP_COMMS
@@ -87,7 +86,6 @@ const AP_Param::GroupInfo AP_AdvancedFailsafe::var_info[] = {
     // @Description: This sets a digital output pin to set high on flight termination. Some common values are given, but see the Wiki's "GPIOs" page for how to determine the pin number for a given autopilot.
     // @User: Advanced
     // @Values: -1:Disabled,49:BB Blue GP0 pin 4,50:AUXOUT1,51:AUXOUT2,52:AUXOUT3,53:AUXOUT4,54:AUXOUT5,55:AUXOUT6,57:BB Blue GP0 pin 3,113:BB Blue GP0 pin 6,116:BB Blue GP0 pin 5
-    // @Range: -1 127
     AP_GROUPINFO("TERM_PIN",    7, AP_AdvancedFailsafe, _terminate_pin,    -1),
 
     // @Param: AMSL_LIMIT
@@ -170,7 +168,6 @@ const AP_Param::GroupInfo AP_AdvancedFailsafe::var_info[] = {
     // @Description: See description for each bitmask bit description
     // @Bitmask: 0: Continue the mission even after comms are recovered (does not go to the mission item at the time comms were lost)
     // @Bitmask: 1: Enable AFS for all autonomous modes (not just AUTO) 
-    // @Bitmask: 2: Option to not jump to AFS_WP_COMMS if already in the return path 
     AP_GROUPINFO("OPTIONS", 21, AP_AdvancedFailsafe, options, 0),
 
     // @Param: GCS_TIMEOUT
@@ -198,7 +195,7 @@ AP_AdvancedFailsafe::check(uint32_t last_valid_rc_ms)
         const AC_Fence *ap_fence = AP::fence();
         if ((ap_fence != nullptr && ap_fence->get_breaches() != 0) || check_altlimit()) {
             if (!_terminate) {
-                GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Terminating due to fence breach");
+                gcs().send_text(MAV_SEVERITY_CRITICAL, "Terminating due to fence breach");
                 _terminate.set_and_notify(1);
             }
         }
@@ -216,7 +213,7 @@ AP_AdvancedFailsafe::check(uint32_t last_valid_rc_ms)
         (mode == AFS_MANUAL || mode == AFS_STABILIZED || !_rc_term_manual_only) &&
         _rc_fail_time_seconds > 0 &&
             (AP_HAL::millis() - last_valid_rc_ms) > (_rc_fail_time_seconds * 1000.0f)) {
-        GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Terminating due to RC failure");
+        gcs().send_text(MAV_SEVERITY_CRITICAL, "Terminating due to RC failure");
         _terminate.set_and_notify(1);
     }
     
@@ -228,7 +225,7 @@ AP_AdvancedFailsafe::check(uint32_t last_valid_rc_ms)
         hal.gpio->write(_manual_pin, mode==AFS_MANUAL);
     }
 
-    const uint32_t last_heartbeat_ms = gcs().sysid_mygcs_last_seen_time_ms();
+    const uint32_t last_heartbeat_ms = gcs().sysid_myggcs_last_seen_time_ms();
     uint32_t now = AP_HAL::millis();
     bool gcs_link_ok = ((now - last_heartbeat_ms) < (_gcs_fail_time_seconds*1000.0f));
     bool gps_lock_ok = ((now - AP::gps().last_fix_time_ms()) < 3000);
@@ -244,7 +241,7 @@ AP_AdvancedFailsafe::check(uint32_t last_valid_rc_ms)
         // we startup in preflight mode. This mode ends when
         // we first enter auto.
         if (mode == AFS_AUTO) {
-            GCS_SEND_TEXT(MAV_SEVERITY_DEBUG, "AFS State: AFS_AUTO");
+            gcs().send_text(MAV_SEVERITY_DEBUG, "AFS State: AFS_AUTO");
             _state = STATE_AUTO;
         }
         break;
@@ -252,18 +249,15 @@ AP_AdvancedFailsafe::check(uint32_t last_valid_rc_ms)
     case STATE_AUTO:
         // this is the normal mode. 
         if (!gcs_link_ok) {
-            GCS_SEND_TEXT(MAV_SEVERITY_DEBUG, "AFS State: DATA_LINK_LOSS");
+            gcs().send_text(MAV_SEVERITY_DEBUG, "AFS State: DATA_LINK_LOSS");
             _state = STATE_DATA_LINK_LOSS;
-            
-            if (should_use_comms_hold()) {
+            if (_wp_comms_hold) {
                 _saved_wp = mission.get_current_nav_cmd().index;
                 mission.set_current_cmd(_wp_comms_hold);
-
                 if (mode == AFS_AUTO && option_is_set(Option::GCS_FS_ALL_AUTONOMOUS_MODES)) {
                     set_mode_auto();
                 }
             }
-          
             // if two events happen within 30s we consider it to be part of the same event
             if (now - _last_comms_loss_ms > 30*1000UL) {
                 _comms_loss_count++;
@@ -272,7 +266,7 @@ AP_AdvancedFailsafe::check(uint32_t last_valid_rc_ms)
             break;
         }
         if (!gps_lock_ok) {
-            GCS_SEND_TEXT(MAV_SEVERITY_DEBUG, "AFS State: GPS_LOSS");
+            gcs().send_text(MAV_SEVERITY_DEBUG, "AFS State: GPS_LOSS");
             _state = STATE_GPS_LOSS;
             if (_wp_gps_loss) {
                 _saved_wp = mission.get_current_nav_cmd().index;
@@ -293,13 +287,13 @@ AP_AdvancedFailsafe::check(uint32_t last_valid_rc_ms)
             // leads to termination if AFS_DUAL_LOSS is 1
             if(_enable_dual_loss) {
                 if (!_terminate) {
-                    GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Terminating due to dual loss");
+                    gcs().send_text(MAV_SEVERITY_CRITICAL, "Terminating due to dual loss");
                     _terminate.set_and_notify(1);
                 }
             }
         } else if (gcs_link_ok) {
             _state = STATE_AUTO;
-            GCS_SEND_TEXT(MAV_SEVERITY_DEBUG, "AFS State: AFS_AUTO, GCS now OK");
+            gcs().send_text(MAV_SEVERITY_DEBUG, "AFS State: AFS_AUTO, GCS now OK");
 
             if (option_is_set(Option::CONTINUE_AFTER_RECOVERED)) {
                 break;
@@ -320,11 +314,11 @@ AP_AdvancedFailsafe::check(uint32_t last_valid_rc_ms)
             // losing GCS link when GPS lock lost
             // leads to termination if AFS_DUAL_LOSS is 1
             if (!_terminate && _enable_dual_loss) {
-                GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Terminating due to dual loss");
+                gcs().send_text(MAV_SEVERITY_CRITICAL, "Terminating due to dual loss");
                 _terminate.set_and_notify(1);
             }
         } else if (gps_lock_ok) {
-            GCS_SEND_TEXT(MAV_SEVERITY_DEBUG, "AFS State: AFS_AUTO, GPS now OK");
+            gcs().send_text(MAV_SEVERITY_DEBUG, "AFS State: AFS_AUTO, GPS now OK");
             _state = STATE_AUTO;
             // we only return to the mission if we have not exceeded AFS_MAX_GPS_LOSS
             if (_saved_wp != 0 &&
@@ -365,27 +359,6 @@ AP_AdvancedFailsafe::heartbeat(void)
     }    
 }
 
-bool
-AP_AdvancedFailsafe::gps_altitude_ok() const
-{
-    if (_amsl_margin_gps == -1) {
-        return false;
-    }
-    const AP_GPS &gps = AP::gps();
-    if (gps.status() < AP_GPS::GPS_OK_FIX_3D) {
-        return false;
-    }
-    const auto &location = gps.location();
-    float alt;
-    if (!location.get_alt_m(Location::AltFrame::ABSOLUTE, alt)) {
-        return false;
-    }
-    if (alt > _amsl_limit - _amsl_margin_gps) {
-        return false;
-    }
-    return true;
-}
-
 // check for altitude limit breach
 bool
 AP_AdvancedFailsafe::check_altlimit(void)
@@ -400,9 +373,12 @@ AP_AdvancedFailsafe::check_altlimit(void)
 
     // see if the barometer is dead
     const AP_Baro &baro = AP::baro();
+    const AP_GPS &gps = AP::gps();
     if (AP_HAL::millis() - baro.get_last_update() > 5000) {
         // the barometer has been unresponsive for 5 seconds. See if we can switch to GPS
-        if (gps_altitude_ok()) {
+        if (_amsl_margin_gps != -1 &&
+            gps.status() >= AP_GPS::GPS_OK_FIX_3D &&
+            gps.location().alt*0.01f <= _amsl_limit - _amsl_margin_gps) {
             // GPS based altitude OK
             return false;
         }
@@ -420,27 +396,6 @@ AP_AdvancedFailsafe::check_altlimit(void)
     return false;
 }
 
-/*
-  return true if we should jump to _wp_comms_hold
- */
-bool AP_AdvancedFailsafe::should_use_comms_hold(void){
-    
-    AP_Mission *_mission = AP::mission();
-
-    if (_mission == nullptr) {
-        return false;
-    }
-
-    if (_wp_comms_hold <= 0) {
-        return false;
-    }
-
-    if ((_mission->state() == AP_Mission::MISSION_RUNNING) && _mission->get_in_return_path_flag() && option_is_set(Option::CONTINUE_IF_ALREADY_IN_RETURN_PATH)) {
-        return false;
-    }
-
-    return true;
-}
 /*
   return true if we should crash the vehicle
  */
@@ -473,7 +428,7 @@ bool AP_AdvancedFailsafe::should_crash_vehicle(void)
 // returns true if AFS is in the desired termination state
 bool AP_AdvancedFailsafe::gcs_terminate(bool should_terminate, const char *reason) {
     if (!_enable) {
-        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "AFS not enabled, can't terminate the vehicle");
+        gcs().send_text(MAV_SEVERITY_INFO, "AFS not enabled, can't terminate the vehicle");
         return false;
     }
 
@@ -484,13 +439,13 @@ bool AP_AdvancedFailsafe::gcs_terminate(bool should_terminate, const char *reaso
 
     if(should_terminate == is_terminating) {
         if (is_terminating) {
-            GCS_SEND_TEXT(MAV_SEVERITY_INFO, "Terminating due to %s", reason);
+            gcs().send_text(MAV_SEVERITY_INFO, "Terminating due to %s", reason);
         } else {
-            GCS_SEND_TEXT(MAV_SEVERITY_INFO, "Aborting termination due to %s", reason);
+            gcs().send_text(MAV_SEVERITY_INFO, "Aborting termination due to %s", reason);
         }
         return true;
     } else if (should_terminate && _terminate_action != TERMINATE_ACTION_TERMINATE) {
-        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "Unable to terminate, termination is not configured");
+        gcs().send_text(MAV_SEVERITY_INFO, "Unable to terminate, termination is not configured");
     }
     return false;
 }
@@ -527,7 +482,7 @@ void AP_AdvancedFailsafe::max_range_update(void)
     if (distance_km > _max_range_km) {
         uint32_t now = AP_HAL::millis();
         if (now - _term_range_notice_ms > 5000) {
-            GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Terminating due to range %.1fkm", distance_km);
+            gcs().send_text(MAV_SEVERITY_CRITICAL, "Terminating due to range %.1fkm", distance_km);
             _term_range_notice_ms = now;
         }
         _terminate.set_and_notify(1);

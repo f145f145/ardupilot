@@ -5,8 +5,8 @@
 #include "AP_Logger_Backend.h"
 
 #include "AP_Logger_File.h"
-#include "AP_Logger_Flash_JEDEC.h"
-#include "AP_Logger_W25NXX.h"
+#include "AP_Logger_DataFlash.h"
+#include "AP_Logger_W25N01GV.h"
 #include "AP_Logger_MAVLink.h"
 
 #include <AP_InternalError/AP_InternalError.h>
@@ -25,8 +25,7 @@ extern const AP_HAL::HAL& hal;
 
 #ifndef HAL_LOGGING_FILE_BUFSIZE
 #if HAL_MEM_CLASS >= HAL_MEM_CLASS_1000
-// adjust buffer size for extra space allocated on more capable boards
-#define HAL_LOGGING_FILE_BUFSIZE  (200-((AP_FATFS_MAX_IO_SIZE-AP_FATFS_MIN_IO_SIZE)/1024))
+#define HAL_LOGGING_FILE_BUFSIZE  200
 #elif HAL_MEM_CLASS >= HAL_MEM_CLASS_500
 #define HAL_LOGGING_FILE_BUFSIZE  80
 #elif HAL_MEM_CLASS >= HAL_MEM_CLASS_300
@@ -37,7 +36,7 @@ extern const AP_HAL::HAL& hal;
 #endif
 
 #ifndef HAL_LOGGING_DATAFLASH_DRIVER
-#define HAL_LOGGING_DATAFLASH_DRIVER AP_Logger_Flash_JEDEC
+#define HAL_LOGGING_DATAFLASH_DRIVER AP_Logger_DataFlash
 #endif
 
 #ifndef HAL_LOGGING_STACK_SIZE
@@ -55,18 +54,6 @@ extern const AP_HAL::HAL& hal;
 // by default log for 15 seconds after disarming
 #ifndef HAL_LOGGER_ARM_PERSIST
 #define HAL_LOGGER_ARM_PERSIST 15
-#endif
-
-#ifndef HAL_LOGGER_MIN_MB_FREE
-#if AP_FILESYSTEM_LITTLEFS_ENABLED
-#if AP_FILESYSTEM_LITTLEFS_FLASH_TYPE == AP_FILESYSTEM_FLASH_W25NXX
-#define HAL_LOGGER_MIN_MB_FREE 10
-#else
-#define HAL_LOGGER_MIN_MB_FREE 2
-#endif
-#else
-#define HAL_LOGGER_MIN_MB_FREE 500
-#endif
 #endif
 
 #ifndef HAL_LOGGING_BACKENDS_DEFAULT
@@ -102,10 +89,8 @@ const AP_Param::GroupInfo AP_Logger::var_info[] = {
     AP_GROUPINFO("_BACKEND_TYPE",  0, AP_Logger, _params.backend_types,       uint8_t(HAL_LOGGING_BACKENDS_DEFAULT)),
 
     // @Param: _FILE_BUFSIZE
-    // @DisplayName: Logging File and Block Backend buffer size max (in kibibytes)
-    // @Description: The File and Block backends use a buffer to store data before writing to the block device.  Raising this value may reduce "gaps" in your SD card logging but increases memory usage.  This buffer size may be reduced to free up available memory
-    // @Units: KiB
-    // @Range: 4 200
+    // @DisplayName: Maximum AP_Logger File and Block Backend buffer size (in kilobytes)
+    // @Description: The File and Block backends use a buffer to store data before writing to the block device.  Raising this value may reduce "gaps" in your SD card logging.  This buffer size may be reduced depending on available memory.  PixHawk requires at least 4 kilobytes.  Maximum value available here is 64 kilobytes.
     // @User: Standard
     AP_GROUPINFO("_FILE_BUFSIZE",  1, AP_Logger, _params.file_bufsize,       HAL_LOGGING_FILE_BUFSIZE),
 
@@ -150,9 +135,9 @@ const AP_Param::GroupInfo AP_Logger::var_info[] = {
     // @DisplayName: Old logs on the SD card will be deleted to maintain this amount of free space
     // @Description: Set this such that the free space is larger than your largest typical flight log
     // @Units: MB
-    // @Range: 2 1000
+    // @Range: 10 1000
     // @User: Standard
-    AP_GROUPINFO("_FILE_MB_FREE",  7, AP_Logger, _params.min_MB_free, HAL_LOGGER_MIN_MB_FREE),
+    AP_GROUPINFO("_FILE_MB_FREE",  7, AP_Logger, _params.min_MB_free, 500),
 
     // @Param: _FILE_RATEMAX
     // @DisplayName: Maximum logging rate for file backend
@@ -208,7 +193,8 @@ const AP_Param::GroupInfo AP_Logger::var_info[] = {
 
 #define streq(x, y) (!strcmp(x, y))
 
-AP_Logger::AP_Logger()
+AP_Logger::AP_Logger(const AP_Int32 &log_bitmask)
+    : _log_bitmask(log_bitmask)
 {
     AP_Param::setup_object_defaults(this, var_info);
     if (_singleton != nullptr) {
@@ -218,10 +204,8 @@ AP_Logger::AP_Logger()
     _singleton = this;
 }
 
-void AP_Logger::init(const AP_Int32 &log_bitmask, const struct LogStructure *structures, uint8_t num_types)
+void AP_Logger::Init(const struct LogStructure *structures, uint8_t num_types)
 {
-    _log_bitmask = &log_bitmask;
-
     // convert from 8 bit to 16 bit LOG_FILE_BUFSIZE
     _params.file_bufsize.convert_parameter_width(AP_PARAM_INT8);
 
@@ -253,20 +237,16 @@ void AP_Logger::init(const AP_Int32 &log_bitmask, const struct LogStructure *str
 #endif
 };
 
-    uint8_t remaining_types = _params.backend_types;
     for (const auto &backend_config : backend_configs) {
-        uint8_t type = uint8_t(backend_config.type);
-        if ((remaining_types & type) == 0) {
-            continue; // skip if not enabled
+        if ((_params.backend_types & uint8_t(backend_config.type)) == 0) {
+            continue;
         }
-        remaining_types &= ~type; // remember that we processed this type
         if (_next_backend == LOGGER_MAX_BACKENDS) {
-            AP_BoardConfig::config_error("Too many logger backends");
+            AP_BoardConfig::config_error("Too many backends");
             return;
         }
-
         LoggerMessageWriter_DFLogStart *message_writer =
-            NEW_NOTHROW LoggerMessageWriter_DFLogStart();
+            new LoggerMessageWriter_DFLogStart();
         if (message_writer == nullptr)  {
             AP_BoardConfig::allocation_error("message writer");
         }
@@ -275,11 +255,6 @@ void AP_Logger::init(const AP_Int32 &log_bitmask, const struct LogStructure *str
             AP_BoardConfig::allocation_error("logger backend");
         }
         _next_backend++;
-    }
-
-    if (remaining_types) { // there was a type we didn't process
-        AP_BoardConfig::config_error("Unknown logger backend");
-        return;
     }
 
     for (uint8_t i=0; i<_next_backend; i++) {
@@ -314,7 +289,7 @@ static uint8_t count_commas(const char *string)
 /// return a unit name given its ID
 const char* AP_Logger::unit_name(const uint8_t unit_id)
 {
-    for (uint8_t i=0; i<_num_units; i++) {
+    for (uint8_t i=0; i<unit_id; i++) {
         if (_units[i].ID == unit_id) {
             return _units[i].unit;
         }
@@ -325,7 +300,7 @@ const char* AP_Logger::unit_name(const uint8_t unit_id)
 /// return a multiplier value given its ID
 double AP_Logger::multiplier_name(const uint8_t multiplier_id)
 {
-    for (uint8_t i=0; i<_num_multipliers; i++) {
+    for (uint8_t i=0; i<multiplier_id; i++) {
         if (_multipliers[i].ID == multiplier_id) {
             return _multipliers[i].multiplier;
         }
@@ -513,7 +488,7 @@ bool AP_Logger::validate_structure(const struct LogStructure *logstructure, cons
     if (false && passed) {
         for (uint8_t j=0; j<strlen(logstructure->multipliers); j++) {
             const char fmt = logstructure->format[j];
-            if (fmt != 'f' && fmt != 'd' && fmt != 'g') {
+            if (fmt != 'f') {
                 continue;
             }
             const char logmultiplier = logstructure->multipliers[j];
@@ -638,13 +613,23 @@ void AP_Logger::Write_MessageF(const char *fmt, ...)
 void AP_Logger::backend_starting_new_log(const AP_Logger_Backend *backend)
 {
     _log_start_count++;
+
+    for (uint8_t i=0; i<_next_backend; i++) {
+        if (backends[i] == backend) { // pointer comparison!
+            // reset sent masks
+            for (struct log_write_fmt *f = log_write_fmts; f; f=f->next) {
+                f->sent_mask &= ~(1<<i);
+            }
+            break;
+        }
+    }
 }
 
 bool AP_Logger::should_log(const uint32_t mask) const
 {
     bool armed = vehicle_is_armed();
 
-    if (!(mask & *_log_bitmask)) {
+    if (!(mask & _log_bitmask)) {
         return false;
     }
     if (!armed && !log_while_disarmed()) {
@@ -728,7 +713,7 @@ void AP_Logger::save_format_Replay(const void *pBuffer)
 {
     if (((uint8_t *)pBuffer)[2] == LOG_FORMAT_MSG) {
         struct log_Format *fmt = (struct log_Format *)pBuffer;
-        struct log_write_fmt *f = NEW_NOTHROW log_write_fmt;
+        struct log_write_fmt *f = new log_write_fmt;
         f->msg_type = fmt->type;
         f->msg_len = fmt->length;
         f->name = strndup(fmt->name, sizeof(fmt->name));
@@ -857,7 +842,7 @@ uint16_t AP_Logger::get_max_num_logs() {
 }
 
 /* we're started if any of the backends are started */
-bool AP_Logger::logging_started(void) const {
+bool AP_Logger::logging_started(void) {
     for (uint8_t i=0; i< _next_backend; i++) {
         if (backends[i]->logging_started()) {
             return true;
@@ -908,10 +893,6 @@ void AP_Logger::Write_Message(const char *message)
 {
     FOR_EACH_BACKEND(Write_Message(message));
 }
-void AP_Logger::Write_MessageChunk(uint8_t id, const char *messagechunk, uint8_t chunk_seq)
-{
-    FOR_EACH_BACKEND(Write_MessageChunk(id, messagechunk, chunk_seq));
-}
 
 void AP_Logger::Write_Mode(uint8_t mode, const ModeReason reason)
 {
@@ -924,10 +905,9 @@ void AP_Logger::Write_Parameter(const char *name, float value)
 }
 
 void AP_Logger::Write_Mission_Cmd(const AP_Mission &mission,
-                                  const AP_Mission::Mission_Command &cmd,
-                                  LogMessages id)
+                                            const AP_Mission::Mission_Command &cmd)
 {
-    FOR_EACH_BACKEND(Write_Mission_Cmd(mission, cmd, id));
+    FOR_EACH_BACKEND(Write_Mission_Cmd(mission, cmd));
 }
 
 #if HAL_RALLY_ENABLED
@@ -969,7 +949,12 @@ void AP_Logger::Write_NamedValueFloat(const char *name, float value)
 void AP_Logger::Safe_Write_Emit_FMT(log_write_fmt *f)
 {
     for (uint8_t i=0; i<_next_backend; i++) {
-        backends[i]->Safe_Write_Emit_FMT(f->msg_type);
+        if (!(f->sent_mask & (1U<<i))) {
+            if (!backends[i]->Write_Emit_FMT(f->msg_type)) {
+                continue;
+            }
+            f->sent_mask |= (1U<<i);
+        }
     }
 }
 
@@ -1055,6 +1040,12 @@ void AP_Logger::WriteV(const char *name, const char *labels, const char *units, 
     }
 
     for (uint8_t i=0; i<_next_backend; i++) {
+        if (!(f->sent_mask & (1U<<i))) {
+            if (!backends[i]->Write_Emit_FMT(f->msg_type)) {
+                continue;
+            }
+            f->sent_mask |= (1U<<i);
+        }
         va_list arg_copy;
         va_copy(arg_copy, arg_list);
         backends[i]->Write(f->msg_type, arg_copy, is_critical, is_streaming);
@@ -1321,15 +1312,8 @@ int16_t AP_Logger::find_free_msg_type() const
  * It is assumed that logstruct's char* variables are valid strings of
  * maximum lengths for those fields (given in LogStructure.h e.g. LS_NAME_SIZE)
  */
-bool AP_Logger::fill_logstructure(struct LogStructure &logstruct, const uint8_t msg_type) const
+bool AP_Logger::fill_log_write_logstructure(struct LogStructure &logstruct, const uint8_t msg_type) const
 {
-    // check the static lists first...
-    const LogStructure *found = structure_for_msg_type(msg_type);
-    if (found != nullptr) {
-        logstruct = *found;
-        return true;
-    }
-
     // find log structure information corresponding to msg_type:
     struct log_write_fmt *f;
     for (f = log_write_fmts; f; f=f->next) {
@@ -1374,8 +1358,8 @@ bool AP_Logger::fill_logstructure(struct LogStructure &logstruct, const uint8_t 
  * Tools/Replay/MsgHandler.cpp */
 int16_t AP_Logger::Write_calc_msg_len(const char *fmt) const
 {
-    size_t len = LOG_PACKET_HEADER_LEN;
-    for (size_t i=0; i<strlen(fmt); i++) {
+    uint8_t len =  LOG_PACKET_HEADER_LEN;
+    for (uint8_t i=0; i<strlen(fmt); i++) {
         switch(fmt[i]) {
         case 'a' : len += sizeof(int16_t[32]); break;
         case 'b' : len += sizeof(int8_t); break;
@@ -1383,7 +1367,6 @@ int16_t AP_Logger::Write_calc_msg_len(const char *fmt) const
         case 'd' : len += sizeof(double); break;
         case 'e' : len += sizeof(int32_t); break;
         case 'f' : len += sizeof(float); break;
-        case 'g' : len += sizeof(float16_s); break;
         case 'h' : len += sizeof(int16_t); break;
         case 'i' : len += sizeof(int32_t); break;
         case 'n' : len += sizeof(char[4]); break;
@@ -1405,10 +1388,7 @@ int16_t AP_Logger::Write_calc_msg_len(const char *fmt) const
             return -1;
         }
     }
-    if (len > LOG_PACKET_MAX_LEN) {
-        return -1;
-    }
-    return (int16_t)len;
+    return len;
 }
 
 /*
@@ -1658,13 +1638,13 @@ void AP_Logger::log_file_content(const char *filename)
 void AP_Logger::log_file_content(FileContent &file_content, const char *filename)
 {
     WITH_SEMAPHORE(file_content.sem);
-    auto *file = NEW_NOTHROW file_list;
+    auto *file = new file_list;
     if (file == nullptr) {
         return;
     }
     // make copy to allow original to go out of scope
     const size_t len = strlen(filename)+1;
-    char * tmp_filename = NEW_NOTHROW char[len];
+    char * tmp_filename = new char[len];
     if (tmp_filename == nullptr) {
         delete file;
         return;

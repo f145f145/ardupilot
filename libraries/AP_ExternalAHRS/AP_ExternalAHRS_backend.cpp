@@ -19,12 +19,12 @@
 #include "AP_ExternalAHRS_backend.h"
 #include <AP_AHRS/AP_AHRS.h>
 
-#if AP_EXTERNAL_AHRS_ENABLED
+#if HAL_EXTERNAL_AHRS_ENABLED
 
 AP_ExternalAHRS_backend::AP_ExternalAHRS_backend(AP_ExternalAHRS *_frontend,
                                                  AP_ExternalAHRS::state_t &_state) :
-    state(_state),
-    frontend(*_frontend)
+    frontend(*_frontend),
+    state(_state)
 {}
 
 
@@ -43,5 +43,5 @@ bool AP_ExternalAHRS_backend::in_fly_forward(void) const
     return AP::ahrs().get_fly_forward();
 }
 
-#endif  // AP_EXTERNAL_AHRS_ENABLED
+#endif  // HAL_EXTERNAL_AHRS_ENABLED
 

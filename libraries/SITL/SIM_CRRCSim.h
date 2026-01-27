@@ -18,9 +18,13 @@
 
 #pragma once
 
-#include "SIM_config.h"
+#include <AP_HAL/AP_HAL_Boards.h>
 
-#if AP_SIM_CRRCSIM_ENABLED
+#ifndef HAL_SIM_CRRCSIM_ENABLED
+#define HAL_SIM_CRRCSIM_ENABLED (CONFIG_HAL_BOARD == HAL_BOARD_SITL)
+#endif
+
+#if HAL_SIM_CRRCSIM_ENABLED
 
 #include <AP_HAL/utility/Socket_native.h>
 
@@ -40,7 +44,7 @@ public:
 
     /* static object creator */
     static Aircraft *create(const char *frame_str) {
-        return NEW_NOTHROW CRRCSim(frame_str);
+        return new CRRCSim(frame_str);
     }
 
 private:
@@ -82,4 +86,4 @@ private:
 
 } // namespace SITL
 
-#endif  // AP_SIM_CRRCSIM_ENABLED
+#endif  // HAL_SIM_CRRCSIM_ENABLED

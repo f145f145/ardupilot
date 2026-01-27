@@ -13,10 +13,6 @@
    along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "AP_RangeFinder_config.h"
-
-#if AP_RANGEFINDER_ENABLED
-
 #include <AP_Common/AP_Common.h>
 #include <AP_HAL/AP_HAL.h>
 #include "AP_RangeFinder.h"
@@ -60,9 +56,9 @@ bool AP_RangeFinder_Backend::has_data() const {
 void AP_RangeFinder_Backend::update_status(RangeFinder::RangeFinder_State &state_arg) const
 {
     // check distance
-    if (state_arg.distance_m > max_distance()) {
+    if (state_arg.distance_m > max_distance_cm() * 0.01f) {
         set_status(state_arg, RangeFinder::Status::OutOfRangeHigh);
-    } else if (state_arg.distance_m < min_distance()) {
+    } else if (state_arg.distance_m < min_distance_cm() * 0.01f) {
         set_status(state_arg, RangeFinder::Status::OutOfRangeLow);
     } else {
         set_status(state_arg, RangeFinder::Status::Good);
@@ -93,4 +89,3 @@ void AP_RangeFinder_Backend::get_state(RangeFinder::RangeFinder_State &state_arg
 }
 #endif
 
-#endif  // AP_RANGEFINDER_ENABLED

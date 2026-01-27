@@ -20,10 +20,9 @@
 
 #include "SIM_Aircraft.h"
 #include "SIM_Motor.h"
-#include <AP_JSON/AP_JSON.h>
 
-#ifndef SIM_FRAME_MAX_ACTUATORS
-#define SIM_FRAME_MAX_ACTUATORS 32
+#if USE_PICOJSON
+#include "picojson.h"
 #endif
 
 namespace SITL {
@@ -45,8 +44,8 @@ public:
           motors(_motors) {}
 
 #if AP_SIM_ENABLED
-    // create a frame by name from its template
-    static Frame *create_frame(const char *name);
+    // find a frame by name
+    static Frame *find_frame(const char *name);
     
     // initialise frame
     void init(const char *frame_str, Battery *_battery);
@@ -136,9 +135,10 @@ private:
         // if zero value will be estimated from mass
         Vector3f moment_of_inertia;
 
-        Vector3f motor_pos[SIM_FRAME_MAX_ACTUATORS];
-        Vector3f motor_thrust_vec[SIM_FRAME_MAX_ACTUATORS];
-        float yaw_factor[SIM_FRAME_MAX_ACTUATORS] {0,};
+        // if zero will no be used
+        Vector3f motor_pos[12];
+        Vector3f motor_thrust_vec[12];
+        float yaw_factor[12] = {0};
 
         // number of motors
         float num_motors = 4;
@@ -146,8 +146,10 @@ private:
     } default_model;
 
 protected:
+#if USE_PICOJSON
     // load frame parameters from a json model file
     void load_frame_params(const char *model_json);
+#endif
 
     // get air density in kg/m^3
     float get_air_density(float alt_amsl) const;
@@ -164,7 +166,9 @@ private:
 #endif
 
     // json parsing helpers
-    void parse_float(AP_JSON::value val, const char* label, float &param);
-    void parse_vector3(AP_JSON::value val, const char* label, Vector3f &param);
+#if USE_PICOJSON
+    void parse_float(picojson::value val, const char* label, float &param);
+    void parse_vector3(picojson::value val, const char* label, Vector3f &param);
+#endif
 };
 }

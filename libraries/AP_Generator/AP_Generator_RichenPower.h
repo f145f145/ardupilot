@@ -1,11 +1,9 @@
 // -*- tab-width: 4; Mode: C++; c-basic-offset: 4; indent-tabs-mode: nil -*-
 #pragma once
 
-#include "AP_Generator_config.h"
+#include "AP_Generator_Backend.h"
 
 #if AP_GENERATOR_RICHENPOWER_ENABLED
-
-#include "AP_Generator_Backend.h"
 
 #include <AP_Logger/AP_Logger_config.h>
 #include <AP_Common/AP_Common.h>
@@ -29,7 +27,7 @@ public:
     using AP_Generator_Backend::AP_Generator_Backend;
 
     // init should be called at vehicle startup to get the generator library ready
-    __INITFUNC__ void init(void) override;
+    void init(void) override;
     // update should be called regularly to update the generator state
     void update(void) override;
 
@@ -68,7 +66,7 @@ private:
     RunState pilot_desired_runstate = RunState::STOP;
     RunState commanded_runstate = RunState::STOP;  // output is based on this
     void set_pilot_desired_runstate(RunState newstate) {
-        // GCS_SEND_TEXT(MAV_SEVERITY_INFO, "RichenPower: Moving to state (%u) from (%u)", (unsigned)newstate, (unsigned)runstate);
+        // gcs().send_text(MAV_SEVERITY_INFO, "RichenPower: Moving to state (%u) from (%u)\n", (unsigned)newstate, (unsigned)runstate);
         pilot_desired_runstate = newstate;
     }
     void update_runstate();
@@ -214,4 +212,4 @@ private:
     // maintenamce, this is the last time we sent the warning:
     uint32_t last_maintenance_warning_ms;
 };
-#endif  // AP_GENERATOR_RICHENPOWER_ENABLED
+#endif

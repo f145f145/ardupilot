@@ -28,10 +28,6 @@
 
 extern const AP_HAL::HAL &hal;
 
-#ifndef AP_BEACON_MINIMUM_FENCE_BEACONS
-#define AP_BEACON_MINIMUM_FENCE_BEACONS 3
-#endif
-
 // table of user settable parameters
 const AP_Param::GroupInfo AP_Beacon::var_info[] = {
 
@@ -101,30 +97,24 @@ void AP_Beacon::init(void)
     }
 
     // create backend
-    switch ((Type)_type) {
-    case Type::Pozyx:
-        _driver = NEW_NOTHROW AP_Beacon_Pozyx(*this);
-        break;
-    case Type::Marvelmind:
-        _driver = NEW_NOTHROW AP_Beacon_Marvelmind(*this);
-        break;
-    case Type::Nooploop:
-        _driver = NEW_NOTHROW AP_Beacon_Nooploop(*this);
-        break;
-#if AP_BEACON_SITL_ENABLED
-    case Type::SITL:
-        _driver = NEW_NOTHROW AP_Beacon_SITL(*this);
-        break;
-#endif
-    case Type::None:
-        break;
+    if (_type == AP_BeaconType_Pozyx) {
+        _driver = new AP_Beacon_Pozyx(*this);
+    } else if (_type == AP_BeaconType_Marvelmind) {
+        _driver = new AP_Beacon_Marvelmind(*this);
+    } else if (_type == AP_BeaconType_Nooploop) {
+        _driver = new AP_Beacon_Nooploop(*this);
     }
+#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
+    if (_type == AP_BeaconType_SITL) {
+        _driver = new AP_Beacon_SITL(*this);
+    }
+#endif
 }
 
 // return true if beacon feature is enabled
 bool AP_Beacon::enabled(void) const
 {
-    return (_type != Type::None);
+    return (_type != AP_BeaconType_None);
 }
 
 // return true if sensor is basically healthy (we are receiving data)
@@ -161,12 +151,10 @@ bool AP_Beacon::get_origin(Location &origin_loc) const
     }
 
     // return origin
-    origin_loc = Location{
-        int32_t(origin_lat * 1.0e7f),
-        int32_t(origin_lon * 1.0e7f),
-        int32_t(origin_alt * 100),
-        Location::AltFrame::ABSOLUTE
-    };
+    origin_loc = {};
+    origin_loc.lat = origin_lat * 1.0e7f;
+    origin_loc.lng = origin_lon * 1.0e7f;
+    origin_loc.alt = origin_alt * 100;
 
     return true;
 }
@@ -248,7 +236,7 @@ Vector3f AP_Beacon::beacon_position(uint8_t beacon_instance) const
 // return last update time from beacon in milliseconds
 uint32_t AP_Beacon::beacon_last_update_ms(uint8_t beacon_instance) const
 {
-    if (_type == Type::None || beacon_instance >= num_beacons) {
+    if (_type == AP_BeaconType_None || beacon_instance >= num_beacons) {
         return 0;
     }
     return beacon_state[beacon_instance].distance_update_ms;
@@ -400,7 +388,7 @@ const Vector2f* AP_Beacon::get_boundary_points(uint16_t& num_points) const
 // check if the device is ready
 bool AP_Beacon::device_ready(void) const
 {
-    return ((_driver != nullptr) && (_type != Type::None));
+    return ((_driver != nullptr) && (_type != AP_BeaconType_None));
 }
 
 #if HAL_LOGGING_ENABLED

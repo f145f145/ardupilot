@@ -2,6 +2,7 @@
 -- Must have Mission Reset switch assigned, it will function normally when armed or disarmed
 -- but also on the disarm to arm transition, it will load (if file exists) a file in the root named
 -- missionH.txt, missionM.txt, or missionH.txt corresponding to the the Mission Reset switch position of High/Mid/Low
+-- luacheck: only 0
 
 local mission_loaded = false
 local rc_switch = rc:find_channel_for_option(24)  --AUX FUNC sw for mission restart
@@ -12,12 +13,12 @@ end
 
 local function read_mission(file_name)
 
-  -- Open file try and read header
+   -- Open file try and read header
   local file = io.open(file_name,"r")
-  if not file then
+  local header = file:read('l')
+  if not header then
     return update, 1000 --could not read, file probably does not exist
   end
-  local header = file:read('l')
 
   -- check header
   assert(string.find(header,'QGC WPL 110') == 1, file_name .. ': incorrect format')
@@ -61,6 +62,7 @@ local function read_mission(file_name)
     end
     index = index + 1
   end
+  file:close()
 end
 
 function update()
@@ -83,7 +85,5 @@ function update()
   end
   return update, 1000
 end
-
-gcs:send_text(5,"Loaded MissionSelector.lua")
 
 return update, 5000

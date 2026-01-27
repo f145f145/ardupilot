@@ -1,5 +1,7 @@
 #include "SIM_BattMonitor_SMBus.h"
 
+#include <AP_Stats/AP_Stats.h>
+
 SITL::SIM_BattMonitor_SMBus::SIM_BattMonitor_SMBus() :
     SMBusDevice()
 {
@@ -79,7 +81,7 @@ void SITL::SIM_BattMonitor_SMBus::update(const class Aircraft &aircraft)
         const float millivolts = AP::sitl()->state.battery_voltage * 1000.0f;
         set_register(SMBusBattDevReg::VOLTAGE, uint16_t(millivolts));
         // FIXME: is this REALLY what the hardware will do?
-        const int16_t current = constrain_int32(AP::sitl()->state.battery_current*-1000, INT16_MIN, INT16_MAX);
+        const int16_t current = constrain_int32(AP::sitl()->state.battery_current*-1000, -32768, 32767);
         set_register(SMBusBattDevReg::CURRENT, current);
         last_update_ms = now;
     }

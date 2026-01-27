@@ -67,7 +67,7 @@ int I2CBus::_ioctl(uint8_t ioctl_number, void *data)
 AP_HAL::Device::PeriodicHandle I2CBus::register_periodic_callback(uint32_t period_usec, AP_HAL::Device::PeriodicCb cb)
 {
     // mostly swiped from ChibiOS:
-    I2CBus::callback_info *callback = NEW_NOTHROW I2CBus::callback_info;
+    I2CBus::callback_info *callback = new I2CBus::callback_info;
     if (callback == nullptr) {
         return nullptr;
     }
@@ -106,17 +106,18 @@ I2CDeviceManager::I2CDeviceManager()
     }
 }
 
-AP_HAL::I2CDevice *
-I2CDeviceManager::get_device_ptr(uint8_t bus,
-                                 uint8_t address,
-                                 uint32_t bus_clock,
-                                 bool use_smbus,
-                                 uint32_t timeout_ms)
+AP_HAL::OwnPtr<AP_HAL::I2CDevice>
+I2CDeviceManager::get_device(uint8_t bus,
+                             uint8_t address,
+                             uint32_t bus_clock,
+                             bool use_smbus,
+                             uint32_t timeout_ms)
 {
     if (bus >= ARRAY_SIZE(buses)) {
-        return nullptr;
+        return AP_HAL::OwnPtr<AP_HAL::I2CDevice>(nullptr);
     }
-    return NEW_NOTHROW I2CDevice(buses[bus], address);
+    auto dev = AP_HAL::OwnPtr<AP_HAL::I2CDevice>(new I2CDevice(buses[bus], address));
+    return dev;
 }
 
 void I2CDeviceManager::_timer_tick()

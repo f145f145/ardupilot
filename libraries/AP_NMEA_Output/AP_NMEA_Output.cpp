@@ -17,7 +17,7 @@
 
  */
 
-#define AP_MATH_ALLOW_DOUBLE_FUNCTIONS 1
+#define ALLOW_DOUBLE_MATH_FUNCTIONS
 
 #include "AP_NMEA_Output.h"
 
@@ -108,8 +108,7 @@ void AP_NMEA_Output::update()
 
     // not completely accurate, our time includes leap seconds and time_t should be without
     const time_t time_sec = time_usec / 1000000;
-    struct tm tmd {};
-    struct tm* tm = gmtime_r(&time_sec, &tmd);
+    struct tm* tm = gmtime(&time_sec);
 
     // format time string
     char tstring[10];
@@ -251,9 +250,9 @@ void AP_NMEA_Output::update()
 #if AP_AHRS_ENABLED
     if ((_message_enable_bitmask.get() & static_cast<int16_t>(Enabled_Messages::PASHR)) != 0) {
         // get roll, pitch, yaw
-        const float roll_deg = wrap_180(ahrs.get_roll_deg());
-        const float pitch_deg = wrap_180(ahrs.get_pitch_deg());
-        const float yaw_deg = ahrs.get_yaw_deg();
+        const float roll_deg = wrap_180(degrees(ahrs.get_roll()));
+        const float pitch_deg = wrap_180(degrees(ahrs.get_pitch()));
+        const float yaw_deg = wrap_360(degrees(ahrs.get_yaw()));
         const float heave_m = 0; // instantaneous heave in meters
         const float roll_deg_accuracy = 0; // stddev of roll_deg;
         const float pitch_deg_accuracy = 0; // stddev of pitch_deg;

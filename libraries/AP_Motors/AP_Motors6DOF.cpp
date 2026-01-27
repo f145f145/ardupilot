@@ -20,6 +20,9 @@
 #include <AP_BattMonitor/AP_BattMonitor.h>
 #include <AP_HAL/AP_HAL.h>
 #include "AP_Motors6DOF.h"
+#include <SRV_Channel/SRV_Channel.h>
+#include <GCS_MAVLink/GCS.h>
+//#include<AP_CANMessage/AP_CANMessage.h>
 
 extern const AP_HAL::HAL& hal;
 
@@ -127,7 +130,7 @@ void AP_Motors6DOF::setup_motors(motor_frame_class frame_class, motor_frame_type
     for (int8_t i=0; i<AP_MOTORS_MAX_NUM_MOTORS; i++) {
         remove_motor(i);
     }
-
+   
     // hard coded config for supported frames
     switch ((sub_frame_t)frame_class) {
         //                 Motor #              Roll Factor     Pitch Factor    Yaw Factor      Throttle Factor     Forward Factor      Lateral Factor  Testing Order
@@ -215,9 +218,12 @@ void AP_Motors6DOF::output_min()
     int8_t i;
 
     // set limits flags
-    limit.set_rpy(true);
-    limit.set_throttle(false);
-
+    limit.roll = true;
+    limit.pitch = true;
+    limit.yaw = true;
+    limit.throttle_lower = false;
+    limit.throttle_upper = false;
+  
     // fill the motor_out[] array for HIL use and send minimum value to each motor
     // ToDo find a field to store the minimum pwm instead of hard coding 1500
     for (i=0; i<AP_MOTORS_MAX_NUM_MOTORS; i++) {
@@ -275,6 +281,10 @@ void AP_Motors6DOF::output_to_motors()
             rc_write(i, motor_out[i]);
         }
     }
+    SRV_Channels::calc_pwm();
+    SRV_Channels::cork();
+    SRV_Channels::output_ch_all();
+    SRV_Channels::push();
 }
 
 float AP_Motors6DOF::get_current_limit_max_throttle()
@@ -312,7 +322,11 @@ void AP_Motors6DOF::output_armed_stabilizing()
         float linear_out[AP_MOTORS_MAX_NUM_MOTORS]; // 3 linear DOF mix for each motor
 
         // initialize limits flags
-        limit.set_all(false);
+        limit.roll = false;
+        limit.pitch = false;
+        limit.yaw = false;
+        limit.throttle_lower = false;
+        limit.throttle_upper = false;
 
         // sanity check throttle is above zero and below current limited throttle
         if (throttle_thrust <= -_throttle_thrust_max) {
@@ -352,7 +366,6 @@ void AP_Motors6DOF::output_armed_stabilizing()
         }
     }
 
-#if AP_BATTERY_ENABLED
     const AP_BattMonitor &battery = AP::battery();
 
 	// Current limiting
@@ -363,9 +376,9 @@ void AP_Motors6DOF::output_armed_stabilizing()
 
     float _batt_current_delta = _batt_current - _batt_current_last;
 
-    float _current_change_rate = _batt_current_delta / _dt_s;
+    float _current_change_rate = _batt_current_delta / _dt;
 
-    float predicted_current = _batt_current + (_current_change_rate * _dt_s * 5);
+    float predicted_current = _batt_current + (_current_change_rate * _dt * 5);
 
     float batt_current_ratio = _batt_current / _batt_current_max;
 
@@ -377,8 +390,7 @@ void AP_Motors6DOF::output_armed_stabilizing()
     } else if (_batt_current < _batt_current_max && predicted_current > _batt_current_max) {
         batt_current_ratio = predicted_current_ratio;
     }
-    _output_limited += (_dt_s / (_dt_s + _batt_current_time_constant)) * (1 - batt_current_ratio);
-#endif
+    _output_limited += (_dt / (_dt + _batt_current_time_constant)) * (1 - batt_current_ratio);
 
     _output_limited = constrain_float(_output_limited, 0.0f, 1.0f);
 
@@ -414,7 +426,11 @@ void AP_Motors6DOF::output_armed_stabilizing_vectored()
     float linear_out[AP_MOTORS_MAX_NUM_MOTORS]; // 3 linear DOF mix for each motor
 
     // initialize limits flags
-    limit.set_all(false);
+    limit.roll= false;
+    limit.pitch = false;
+    limit.yaw = false;
+    limit.throttle_lower = false;
+    limit.throttle_upper = false;
 
     // sanity check throttle is above zero and below current limited throttle
     if (throttle_thrust <= -_throttle_thrust_max) {
@@ -497,7 +513,11 @@ void AP_Motors6DOF::output_armed_stabilizing_vectored_6dof()
     float yfl_max;
 
     // initialize limits flags
-    limit.set_all(false);
+    limit.roll = false;
+    limit.pitch = false;
+    limit.yaw = false;
+    limit.throttle_lower = false;
+    limit.throttle_upper = false;
 
     // sanity check throttle is above zero and below current limited throttle
     if (throttle_thrust <= -_throttle_thrust_max) {
@@ -509,8 +529,6 @@ void AP_Motors6DOF::output_armed_stabilizing_vectored_6dof()
         throttle_thrust = _throttle_thrust_max;
         limit.throttle_upper = true;
     }
-
-    throttle_thrust = constrain_float(throttle_thrust, -1.0f, _max_throttle);
 
     // calculate roll, pitch and Throttle for each motor (only used by vertical thrusters)
     rpt_max = 1; //Initialized to 1 so that normalization will only occur if value is saturated
@@ -565,10 +583,15 @@ bool AP_Motors6DOF::set_reversed(int motor_number, bool reversed) {
     if (motor_number < 0 || motor_number >= AP_MOTORS_MAX_NUM_MOTORS) {
         return false;
     }
+   // AP_CANMessage*d=AP_CANMessage::get_singleton();
     if (reversed) {
         _motor_reverse[motor_number].set_and_save(-1);
+       // d->motors_reserve[motor_number]= _motor_reverse[motor_number];
     } else {
         _motor_reverse[motor_number].set_and_save(1);
+        //d->motors_reserve[motor_number]= _motor_reverse[motor_number];
     }
     return true;
+    
+
 }

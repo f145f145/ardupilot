@@ -16,7 +16,7 @@ void Tracker::update_vehicle_pos_estimate()
         float north_offset = vehicle.vel.x * dt;
         float east_offset = vehicle.vel.y * dt;
         vehicle.location_estimate.offset(north_offset, east_offset);
-    	vehicle.location_estimate.offset_up_m(vehicle.vel.z * dt);
+    	vehicle.location_estimate.alt += vehicle.vel.z * 100.0f * dt;
         // set valid_location flag
         vehicle.location_valid = true;
     } else {
@@ -62,10 +62,10 @@ void Tracker::update_bearing_and_distance()
 
     // calculate altitude difference to vehicle using gps
     if (g.alt_source == ALT_SOURCE_GPS){
-        nav_status.alt_difference_gps = (vehicle.location_estimate.alt - current_loc.alt) * 0.01f;
+        nav_status.alt_difference_gps = (vehicle.location_estimate.alt - current_loc.alt) / 100.0f;
     } else {
         // g.alt_source == ALT_SOURCE_GPS_VEH_ONLY
-        nav_status.alt_difference_gps = vehicle.relative_alt * 0.01f;
+        nav_status.alt_difference_gps = vehicle.relative_alt / 100.0f;
     }
 
     // calculate pitch to vehicle
@@ -131,20 +131,15 @@ void Tracker::update_tracking(void)
  */
 void Tracker::tracking_update_position(const mavlink_global_position_int_t &msg)
 {
-    // reject (0;0) coordinates
-    if (!msg.lat && !msg.lon) {
-        return;
-    }
-
     vehicle.location.lat = msg.lat;
     vehicle.location.lng = msg.lon;
     vehicle.location.alt = msg.alt/10;
     vehicle.relative_alt = msg.relative_alt/10;
-    vehicle.vel = Vector3f(msg.vx*0.01f, msg.vy*0.01f, msg.vz*0.01f);
+    vehicle.vel = Vector3f(msg.vx/100.0f, msg.vy/100.0f, msg.vz/100.0f);
     vehicle.last_update_us = AP_HAL::micros();
     vehicle.last_update_ms = AP_HAL::millis();
 #if HAL_LOGGING_ENABLED
-    // log vehicle as VPOS
+    // log vehicle as GPS2
     if (should_log(MASK_LOG_GPS)) {
         Log_Write_Vehicle_Pos(vehicle.location.lat, vehicle.location.lng, vehicle.location.alt, vehicle.vel);
     }
@@ -157,7 +152,7 @@ void Tracker::tracking_update_position(const mavlink_global_position_int_t &msg)
  */
 void Tracker::tracking_update_pressure(const mavlink_scaled_pressure_t &msg)
 {
-    float local_pressure = barometer.get_pressure();
+    float local_pressure = barometer.get_sealevel_pressure(barometer.get_pressure());
     float aircraft_pressure = msg.press_abs*100.0f;
 
     // calculate altitude difference based on difference in barometric pressure
@@ -171,6 +166,10 @@ void Tracker::tracking_update_pressure(const mavlink_scaled_pressure_t &msg)
 			nav_status.altitude_offset = -alt_diff;
 			nav_status.alt_difference_baro = 0;
 			nav_status.need_altitude_calibration = false;
+            gcs().send_text(MAV_SEVERITY_INFO, "Pressure alt delta=%f", alt_diff);
+#if HAL_LOGGING_ENABLED
+            logger.Write_NamedValueFloat("NAV_ALT_OFS", nav_status.altitude_offset);
+#endif
 		}
     }
 

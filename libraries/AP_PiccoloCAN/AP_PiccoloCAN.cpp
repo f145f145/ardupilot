@@ -16,14 +16,12 @@
  */
 
 
-#include "AP_PiccoloCAN_config.h"
-
-#if AP_PICCOLOCAN_ENABLED
-
 #include <AP_HAL/AP_HAL.h>
 #include <AP_AHRS/AP_AHRS.h>
 
 #include "AP_PiccoloCAN.h"
+
+#if HAL_PICCOLO_CAN_ENABLE
 
 #include <AP_Param/AP_Param.h>
 #include <AP_BoardConfig/AP_BoardConfig.h>
@@ -33,11 +31,11 @@
 #include <AP_HAL/utility/sparse-endian.h>
 #include <SRV_Channel/SRV_Channel.h>
 #include <GCS_MAVLink/GCS.h>
+#include <AP_Logger/AP_Logger.h>
 #include <AP_CANManager/AP_CANManager.h>
+//#include<AP_CANMessage/AP_CANMessage.h>
 
 #include <AP_EFI/AP_EFI_Currawong_ECU.h>
-#include <AP_Generator/AP_Generator_Cortex.h>
-#include <AP_Servo_Telem/AP_Servo_Telem.h>
 
 #include <stdio.h>
 
@@ -89,7 +87,7 @@ const AP_Param::GroupInfo AP_PiccoloCAN::var_info[] = {
     // @User: Advanced
     // @Range: 1 500
     AP_GROUPINFO("SRV_RT", 4, AP_PiccoloCAN, _srv_hz, PICCOLO_MSG_RATE_HZ_DEFAULT),
-#if AP_EFI_CURRAWONG_ECU_ENABLED
+
     // @Param: ECU_ID
     // @DisplayName: ECU Node ID
     // @Description: Node ID to send ECU throttle messages to. Set to zero to disable ECU throttle messages. Set to 255 to broadcast to all ECUs.
@@ -104,8 +102,125 @@ const AP_Param::GroupInfo AP_PiccoloCAN::var_info[] = {
     // @User: Advanced
     // @Range: 1 500
     AP_GROUPINFO("ECU_RT", 6, AP_PiccoloCAN, _ecu_hz, PICCOLO_MSG_RATE_HZ_DEFAULT),
-#endif
+
+    // @Param: ECU_RT
+    // @DisplayName: ECU command output rate
+    // @Description: Output rate of ECU command messages
+    // @Units: Hz
+    // @User: Advanced
+    // @Range: 1 500
+    AP_GROUPINFO("CAN_RT", 7, AP_PiccoloCAN, _can_hz, 1000),
+     // @Param: ECU_RT
+    // @DisplayName: ECU command output rate
+    // @Description: Output rate of ECU command messages
+    // @Units: Hz
+    // @User: Advanced
+    // @Range: 1 500
+    AP_GROUPINFO("1_FOR", 8, AP_PiccoloCAN, _motor_reverse[0], 1),
+
+    // @Param: 2_FOR
+    // @DisplayName: Motor normal or reverse
+    // @Description: Used to change motor rotation FORs without changing wires
+    // @Values: 1:normal,-1:reverse
+    // @User: Standard
+    AP_GROUPINFO("2_FOR", 9, AP_PiccoloCAN, _motor_reverse[1], 1),
+
+    // @Param: 3_FOR
+    // @DisplayName: Motor normal or reverse
+    // @Description: Used to change motor rotation FORs without changing wires
+    // @Values: 1:normal,-1:reverse
+    // @User: Standard
+    AP_GROUPINFO("3_FOR", 10, AP_PiccoloCAN, _motor_reverse[2], 1),
+
+    // @Param: 4_FOR
+    // @DisplayName: Motor normal or reverse
+    // @Description: Used to change motor rotation FORs without changing wires
+    // @Values: 1:normal,-1:reverse
+    // @User: Standard
+    AP_GROUPINFO("4_FOR", 11, AP_PiccoloCAN, _motor_reverse[3], 1),
+
+    // @Param: 5_FOR
+    // @DisplayName: Motor normal or reverse
+    // @Description: Used to change motor rotation FORs without changing wires
+    // @Values: 1:normal,-1:reverse
+    // @User: Standard
+    AP_GROUPINFO("5_FOR", 12, AP_PiccoloCAN, _motor_reverse[4], 1),
+
+    // @Param: 6_FOR
+    // @DisplayName: Motor normal or reverse
+    // @Description: Used to change motor rotation FORs without changing wires
+    // @Values: 1:normal,-1:reverse
+    // @User: Standard
+    AP_GROUPINFO("6_FOR", 13, AP_PiccoloCAN, _motor_reverse[5], 1),
+
+    // @Param: 7_FOR
+    // @DisplayName: Motor normal or reverse
+    // @Description: Used to change motor rotation FORs without changing wires
+    // @Values: 1:normal,-1:reverse
+    // @User: Standard
+    AP_GROUPINFO("7_FOR", 14, AP_PiccoloCAN, _motor_reverse[6], 1),
+
+    // @Param: 8_FOR
+    // @DisplayName: Motor normal or reverse
+    // @Description: Used to change motor rotation FORs without changing wires
+    // @Values: 1:normal,-1:reverse
+    // @User: Standard
+    AP_GROUPINFO("8_FOR", 15, AP_PiccoloCAN, _motor_reverse[7], 1),
+     // @Param: 8_FOR
+    // @DisplayName: Motor normal or reverse
+    // @Description: Used to change motor rotation FORs without changing wires
+    // @Values: 1:normal,-1:reverse
+    // @User: Standard
+     AP_GROUPINFO("9_FOR", 16, AP_PiccoloCAN, _motor_reverse[8], 1),
+
+    // @Param: 10_FOR
+    // @DisplayName: Motor normal or reverse
+    // @Description: Used to change motor rotation FORs without changing wires
+    // @Values: 1:normal,-1:reverse
+    // @User: Standard
+    AP_GROUPINFO("10_FOR", 17, AP_PiccoloCAN, _motor_reverse[9], 1),
+
+    // @Param: 11_FOR
+    // @DisplayName: Motor normal or reverse
+    // @Description: Used to change motor rotation FORs without changing wires
+    // @Values: 1:normal,-1:reverse
+    // @User: Standard
+    AP_GROUPINFO("11_FOR", 18, AP_PiccoloCAN, _motor_reverse[10], 1),
+
+    // @Param: 12_FOR
+    // @DisplayName: Motor normal or reverse
+    // @Description: Used to change motor rotation FORs without changing wires
+    // @Values: 1:normal,-1:reverse
+    // @User: Standard
+    AP_GROUPINFO("12_FOR", 19, AP_PiccoloCAN, _motor_reverse[11], 1),
+     // @Param: 12_FOR
+    // @DisplayName: Motor normal or reverse
+    // @Description: Used to change motor rotation FORs without changing wires
+    // @Values: 1:normal,-1:reverse
+    // @User: Standard
+    AP_GROUPINFO("13_FOR", 20, AP_PiccoloCAN, _motor_reverse[12], 1),
+     // @Param: 12_FOR
+    // @DisplayName: Motor normal or reverse
+    // @Description: Used to change motor rotation FORs without changing wires
+    // @Values: 1:normal,-1:reverse
+    // @User: Standard
+    AP_GROUPINFO("14_FOR", 21, AP_PiccoloCAN, _motor_reverse[13], 1),
+     // @Param: 12_FOR
+    // @DisplayName: Motor normal or reverse
+    // @Description: Used to change motor rotation FORs without changing wires
+    // @Values: 1:normal,-1:reverse
+    // @User: Standard
+    AP_GROUPINFO("15_FOR", 22, AP_PiccoloCAN, _motor_reverse[14], 1),
+     // @Param: 12_FOR
+    // @DisplayName: Motor normal or reverse
+    // @Description: Used to change motor rotation FORs without changing wires
+    // @Values: 1:normal,-1:reverse
+    // @User: Standard
+    AP_GROUPINFO("16_FOR", 23, AP_PiccoloCAN, _motor_reverse[15], 1),
+
+
     AP_GROUPEND
+
 };
 
 AP_PiccoloCAN::AP_PiccoloCAN()
@@ -116,13 +231,13 @@ AP_PiccoloCAN::AP_PiccoloCAN()
 }
 
 AP_PiccoloCAN *AP_PiccoloCAN::get_pcan(uint8_t driver_index)
-{
+{   
     if (driver_index >= AP::can().get_num_drivers() ||
         AP::can().get_driver_type(driver_index) != AP_CAN::Protocol::PiccoloCAN) {
         return nullptr;
     }
-
     return static_cast<AP_PiccoloCAN*>(AP::can().get_driver(driver_index));
+    
 }
 
 bool AP_PiccoloCAN::add_interface(AP_HAL::CANIface* can_iface) {
@@ -151,7 +266,7 @@ bool AP_PiccoloCAN::add_interface(AP_HAL::CANIface* can_iface) {
 }
 
 // initialize PiccoloCAN bus
-void AP_PiccoloCAN::init(uint8_t driver_index)
+void AP_PiccoloCAN::init(uint8_t driver_index, bool enable_filters)
 {
     _driver_index = driver_index;
 
@@ -182,62 +297,81 @@ void AP_PiccoloCAN::loop()
 
     uint16_t esc_tx_counter = 0;
     uint16_t servo_tx_counter = 0;
-#if AP_EFI_CURRAWONG_ECU_ENABLED
-    uint16_t ecu_tx_counter = 0;
-#endif
-
-    // CAN Frame ID components
+// #if AP_EFI_CURRAWONG_ECU_ENABLED
+//     uint16_t ecu_tx_counter = 0;
+// #endif
+      // CAN Frame ID components
     uint8_t frame_id_group;     // Piccolo message group
     uint16_t frame_id_device;   // Device identifier
 
     while (true) {
-
+     
         if (!_initialized) {
             debug_can(AP_CANManager::LOG_ERROR, "PiccoloCAN: not initialized\n\r");
             hal.scheduler->delay_microseconds(10000);
             continue;
         }
-
+        //   AP_CANMessage*d=AP_CANMessage::get_singleton();
+        //   for(uint8_t ii = 0; ii < PICCOLO_MAX_NUM_ESCS; ii++)
+        //   {
+        //      PROPELLRE_CM_fower[ii]=d->motors_reserve[ii] ;
+        //   }
+         
         // Calculate the output rate for ESC commands
         _esc_hz.set(constrain_int16(_esc_hz, PICCOLO_MSG_RATE_HZ_MIN, PICCOLO_MSG_RATE_HZ_MAX));
 
-        uint16_t escCmdRateMs = 1000 / _esc_hz;
+        uint16_t escCmdRateMs = _can_hz / _esc_hz;
 
         // Calculate the output rate for servo commands
         _srv_hz.set(constrain_int16(_srv_hz, PICCOLO_MSG_RATE_HZ_MIN, PICCOLO_MSG_RATE_HZ_MAX));
 
-        uint16_t servoCmdRateMs = 1000 / _srv_hz;
-#if AP_EFI_CURRAWONG_ECU_ENABLED
-        _ecu_hz.set(constrain_int16(_ecu_hz, PICCOLO_MSG_RATE_HZ_MIN, PICCOLO_MSG_RATE_HZ_MAX));
+        uint16_t servoCmdRateMs = _can_hz / _srv_hz;
+// #if AP_EFI_CURRAWONG_ECU_ENABLED
+//         _ecu_hz.set(constrain_int16(_ecu_hz, PICCOLO_MSG_RATE_HZ_MIN, PICCOLO_MSG_RATE_HZ_MAX));
 
-        uint16_t ecuCmdRateMs = 1000 / _ecu_hz;
-#endif
+//         ///uint16_t ecuCmdRateMs = 1000 / _ecu_hz;
+// #endif
+        uint64_t timeout = AP_HAL::micros64() + 250ULL;
+        
 
         // 1ms loop delay
-        hal.scheduler->delay_microseconds(1000);
-
+        hal.scheduler->delay_microseconds(2000);
+    
         // Transmit ESC commands at regular intervals
         if (esc_tx_counter++ > escCmdRateMs) {
             esc_tx_counter = 0;
-            send_esc_messages();
+            //send_esc_messages();
+            send_CMA_messages();
+            send_CMC_messages();
         }
 
         // Transmit servo commands at regular intervals
         if (servo_tx_counter++ > servoCmdRateMs) {
             servo_tx_counter = 0;
-            send_servo_messages();
+            send_CMB_messages();
+            send_CMD_messages();
         }
 
-#if AP_EFI_CURRAWONG_ECU_ENABLED
-        // Transmit ecu throttle commands at regular intervals
-        if (ecu_tx_counter++ > ecuCmdRateMs) {
-            ecu_tx_counter = 0;
-            send_ecu_messages();
-        }
-#endif
+// #if AP_EFI_CURRAWONG_ECU_ENABLED
+//         // Transmit ecu throttle commands at regular intervals
+//         if (ecu_tx_counter++ > ecuCmdRateMs) {
+//             ecu_tx_counter = 0;
+//             send_ecu_messages();
+//         }
+// #endif
 
         // Look for any message responses on the CAN bus
-        while (read_frame(rxFrame, 0)) {
+        while (read_frame(rxFrame, timeout)) {
+
+              if (rxFrame.id ==(PROPELLRE_CM1_RESERVE & AP_HAL::CANFrame::MaskStdID)) {
+                    PROPELLRE_CM1_RESERVE_t cm1_data;
+                    memcpy(cm1_data.data,rxFrame.data,sizeof(cm1_data.data));
+                    PROPELLRE_CM1_RESERVE_1.speed=cm1_data.speed;
+                    PROPELLRE_CM1_RESERVE_1.Torque_curr=cm1_data.Torque_curr;
+                    PROPELLRE_CM1_RESERVE_1.temp=cm1_data.temp;
+                    PROPELLRE_CM1_RESERVE_1.status=cm1_data.status;
+                    PROPELLRE_CM1_RESERVE_1.falut=cm1_data.falut;
+                } 
 
             // Extract group and device ID values from the frame identifier
             frame_id_group = (rxFrame.id >> 24) & 0x1F;
@@ -252,11 +386,11 @@ void AP_PiccoloCAN::loop()
             // ESC messages exist in the ACTUATOR group
             case PiccoloCAN_MessageGroup::ACTUATOR:
 
-                switch (PiccoloCAN_DeviceType(frame_id_device)) {
-                case PiccoloCAN_DeviceType::SERVO:
+                switch (PiccoloCAN_ActuatorType(frame_id_device)) {
+                case PiccoloCAN_ActuatorType::SERVO:
                     handle_servo_message(rxFrame);
                     break;
-                case PiccoloCAN_DeviceType::ESC:
+                case PiccoloCAN_ActuatorType::ESC:
                     handle_esc_message(rxFrame);
                     break;
                 default:
@@ -270,9 +404,6 @@ void AP_PiccoloCAN::loop()
                 handle_ecu_message(rxFrame);
             #endif
                 break;
-            case PiccoloCAN_MessageGroup::BATTERY:
-                handle_cortex_message(rxFrame);
-                break;
             default:
                 break;
             }
@@ -281,7 +412,7 @@ void AP_PiccoloCAN::loop()
 }
 
 // write frame on CAN bus, returns true on success
-bool AP_PiccoloCAN::write_frame(AP_HAL::CANFrame &out_frame, uint32_t timeout_us)
+bool AP_PiccoloCAN::write_frame(AP_HAL::CANFrame &out_frame, uint64_t timeout)
 {
     if (!_initialized) {
         debug_can(AP_CANManager::LOG_ERROR, "PiccoloCAN: Driver not initialized for write_frame\n\r");
@@ -290,27 +421,26 @@ bool AP_PiccoloCAN::write_frame(AP_HAL::CANFrame &out_frame, uint32_t timeout_us
 
     bool read_select = false;
     bool write_select = true;
-    const uint64_t deadline_us = AP_HAL::micros64() + timeout_us;
-    bool ret =  _can_iface->select(read_select, write_select, &out_frame, deadline_us);
+    
+    bool ret =  _can_iface->select(read_select, write_select, &out_frame, timeout);
 
     if (!ret || !write_select) {
         return false;
     }
 
-    return (_can_iface->send(out_frame, deadline_us, AP_HAL::CANIface::AbortOnError) == 1);
+    return (_can_iface->send(out_frame, timeout, AP_HAL::CANIface::AbortOnError) == 1);
 }
 
 // read frame on CAN bus, returns true on succses
-bool AP_PiccoloCAN::read_frame(AP_HAL::CANFrame &recv_frame, uint32_t timeout_us)
+bool AP_PiccoloCAN::read_frame(AP_HAL::CANFrame &recv_frame, uint64_t timeout)
 {
     if (!_initialized) {
         debug_can(AP_CANManager::LOG_ERROR, "PiccoloCAN: Driver not initialized for read_frame\n\r");
         return false;
     }
-
     bool read_select = true;
     bool write_select = false;
-    bool ret = _can_iface->select(read_select, write_select, nullptr, AP_HAL::micros64() + timeout_us);
+    bool ret = _can_iface->select(read_select, write_select, nullptr, timeout);
 
     if (!ret || !read_select) {
         // No frame available
@@ -326,90 +456,213 @@ bool AP_PiccoloCAN::read_frame(AP_HAL::CANFrame &recv_frame, uint32_t timeout_us
 // called from SRV_Channels
 void AP_PiccoloCAN::update()
 {
-    /* Read out the servo commands from the channel mixer */
-    for (uint8_t ii = 0; ii < PICCOLO_CAN_MAX_NUM_SERVO; ii++) {
 
-        if (is_servo_channel_active(ii)) {
-
-            uint16_t output = 0;
-
-            SRV_Channel::Function function = SRV_Channels::channel_function(ii);
-
-            if (SRV_Channels::get_output_pwm(function, output)) {
-                _servos[ii].command = output;
-                _servos[ii].newCommand = true;
+       
+        WITH_SEMAPHORE(_telem_sem);
+        // const bool armed = hal.util->get_soft_armed();
+        for (uint8_t i = 0; i < MIN(PICCOLO_CAN_MAX_NUM_SERVO, 16); i++) {
+            const SRV_Channel *c = SRV_Channels::srv_channel(i);
+            //if (!armed || (c == nullptr))
+            if (c == nullptr) {
+                _scaled_output[i] = 0;
+            } else {
+                const uint16_t pwm_out = c->get_output_pwm();
+                _scaled_output[i] = pwm_out;
             }
-        }
+            gcs().send_text(MAV_SEVERITY_INFO, "Set the EHS1 flow velocity to %d",  _scaled_output[i] );
+        update_count++;  
     }
+       // const bool armed = hal.util->get_soft_armed();
+        // for (uint8_t i = 0; i < 16; i++) {
+        //     gcs().send_text(MAV_SEVERITY_INFO, "3%d", 3);
+        //     const SRV_Channel *c = SRV_Channels::srv_channel(i);
+        //     //if (!armed || (c == nullptr)) 
+        //     if(c == nullptr){
+        //         gcs().send_text(MAV_SEVERITY_INFO, "4%d", 4);
+        //         _scaled_output[i] = 0;
+        //     } else {
+        //         gcs().send_text(MAV_SEVERITY_INFO, "5%d", 5);
+        //         const uint16_t pwm_out = c->get_output_pwm();
+        //        _scaled_output[i] = pwm_out;
+             
+        //     }
+        // }  
+        //  gcs().send_text(MAV_SEVERITY_INFO, "Set the EHS1 flow velocity to %d", _scaled_output[1]);
 
-    /* Read out the ESC commands from the channel mixer */
-    for (uint8_t ii = 0; ii < PICCOLO_CAN_MAX_NUM_ESC; ii++) {
+//     // // get_
+      
+      
+//     uint64_t timestamp = AP_HAL::micros64();
 
-        if (is_esc_channel_active(ii)) {
+//     /* Read out the servo commands from the channel mixer */
+//     for (uint8_t ii = 0; ii < PICCOLO_CAN_MAX_NUM_SERVO; ii++) {
 
-            uint16_t output = 0;
+//         if (is_servo_channel_active(ii)) {
+
+//             uint16_t output = 0;
+
+//             SRV_Channel::Aux_servo_function_t function = SRV_Channels::channel_function(ii);
+
+//             if (SRV_Channels::get_output_pwm(function, output)) {
+//                 _servos[ii].command = output;
+//                 _servos[ii].newCommand = true;
+//             }
+//         }
+//     }
+
+//     /* Read out the ESC commands from the channel mixer */
+//     for (uint8_t ii = 0; ii < PICCOLO_CAN_MAX_NUM_ESC; ii++) {
+
+//         if (is_esc_channel_active(ii)) {
+
+//             uint16_t output = 0;
             
-            SRV_Channel::Function motor_function = SRV_Channels::get_motor_function(ii);
+//             SRV_Channel::Aux_servo_function_t motor_function = SRV_Channels::get_motor_function(ii);
 
-            if (SRV_Channels::get_output_pwm(motor_function, output)) {
-                _escs[ii].command = output;
-                _escs[ii].newCommand = true;
-            }
-        }
-    }
+//             if (SRV_Channels::get_output_pwm(motor_function, output)) {
+               
+//                 _escs[ii].command = output;
+//                  gcs().send_text(MAV_SEVERITY_INFO, "Set the EHS1 flow velocity to %d", _escs[ii].command );
+   
+//                 _escs[ii].newCommand = true;
+//             }
+//         }
+//     }
+    
+  
+// #if AP_EFI_CURRAWONG_ECU_ENABLED
+//     if (_ecu_id != 0) {
+//         _ecu_info.command = SRV_Channels::get_output_scaled(SRV_Channel::k_throttle);
+//         _ecu_info.newCommand = true;
+//     }
+// #endif // AP_EFI_CURRAWONG_ECU_ENABLED
 
-#if AP_EFI_CURRAWONG_ECU_ENABLED
-    if (_ecu_id != 0) {
-        _ecu_info.command = SRV_Channels::get_output_scaled(SRV_Channel::k_throttle);
-        _ecu_info.newCommand = true;
-    }
-#endif // AP_EFI_CURRAWONG_ECU_ENABLED
+// #if HAL_LOGGING_ENABLED
+//     AP_Logger *logger = AP_Logger::get_singleton();
 
-#if AP_SERVO_TELEM_ENABLED
-    AP_Servo_Telem *servo_telem = AP_Servo_Telem::get_singleton();
-    if (servo_telem != nullptr) {
-        for (uint8_t ii = 0; ii < PICCOLO_CAN_MAX_NUM_SERVO; ii++) {
-            AP_PiccoloCAN_Servo &servo = _servos[ii];
-            if (servo.newTelemetry) {
-                union {
-                    Servo_ErrorBits_t ebits;
-                    uint8_t errors;
-                } err;
-                err.ebits = servo.status.statusA.errors;
+//     // Push received telemetry data into the logging system
+//     if (logger && logger->logging_enabled()) {
 
-                const AP_Servo_Telem::TelemetryData telem_data {
-                    .command_position = servo.commandedPosition(),
-                    .measured_position = servo.position(),
-                    .speed = servo.speed(),
-                    .voltage = servo.voltage(),
-                    .current = servo.current(),
-                    .duty_cycle = servo.dutyCycle(),
-                    .motor_temperature_cdeg = int16_t(servo.temperature() * 100),
-                    .status_flags = err.errors,
-                    .present_types = AP_Servo_Telem::TelemetryData::Types::COMMANDED_POSITION |
-                                     AP_Servo_Telem::TelemetryData::Types::MEASURED_POSITION |
-                                     AP_Servo_Telem::TelemetryData::Types::SPEED |
-                                     AP_Servo_Telem::TelemetryData::Types::VOLTAGE |
-                                     AP_Servo_Telem::TelemetryData::Types::CURRENT |
-                                     AP_Servo_Telem::TelemetryData::Types::DUTY_CYCLE |
-                                     AP_Servo_Telem::TelemetryData::Types::MOTOR_TEMP |
-                                     AP_Servo_Telem::TelemetryData::Types::STATUS
-                };
+//         WITH_SEMAPHORE(_telem_sem);
 
-                servo_telem->update_telem_data(ii, telem_data);
+//         for (uint8_t ii = 0; ii < PICCOLO_CAN_MAX_NUM_SERVO; ii++) {
 
-                servo.newTelemetry = false;
-            }
-        }
-    }
-#endif
+//             AP_PiccoloCAN_Servo &servo = _servos[ii];
+
+//             if (servo.newTelemetry) {
+//                 union {
+//                     Servo_ErrorBits_t ebits;
+//                     uint8_t errors;
+//                 } err;
+//                 err.ebits = servo.status.statusA.errors;
+//                 logger->Write_ServoStatus(
+//                     timestamp,
+//                     ii,
+//                     servo.position(),                       // Servo position (represented in microsecond units)
+//                     servo.current() * 0.01f,                // Servo force (actually servo current, 0.01A per bit)
+//                     servo.speed(),                          // Servo speed (degrees per second)
+//                     servo.dutyCycle(),                      // Servo duty cycle (absolute value as it can be +/- 100%)
+//                     uint16_t(servo.commandedPosition()),    // Commanded position
+//                     servo.voltage(),                        // Servo voltage
+//                     servo.current(),                        // Servo current
+//                     servo.temperature(),                    // Servo temperature
+//                     servo.temperature(),                    // 
+//                     err.errors
+//                 );
+
+//                 servo.newTelemetry = false;
+//             }
+//         }
+//     }
+// #else
+//     (void)timestamp;
+// #endif  // HAL_LOGGING_ENABLED
 }
 
+#if HAL_GCS_ENABLED
+// send ESC telemetry messages over MAVLink
+void AP_PiccoloCAN::send_esc_telemetry_mavlink(uint8_t mav_chan)
+{
+    // Arrays to store ESC telemetry data
+    uint8_t temperature[4] {};
+    uint16_t voltage[4] {};
+    uint16_t rpm[4] {};
+    uint16_t count[4] {};
+    uint16_t current[4] {};
+    uint16_t totalcurrent[4] {};
+
+    bool dataAvailable = false;
+
+    uint8_t idx = 0;
+
+    WITH_SEMAPHORE(_telem_sem);
+
+    for (uint8_t ii = 0; ii < PICCOLO_CAN_MAX_NUM_ESC; ii++) {
+
+        // Calculate index within storage array
+        idx = (ii % 4);
+
+        AP_PiccoloCAN_ESC &esc = _escs[idx];
+
+        // Has the ESC been heard from recently?
+        if (is_esc_present(ii)) {
+            dataAvailable = true;
+
+            // Provide the maximum ESC temperature in the telemetry stream
+            temperature[idx] = esc.temperature();   // Convert to C
+            voltage[idx] = esc.voltage() * 10;      // Convert to cV
+            current[idx] = esc.current() * 10;
+            
+            totalcurrent[idx] = 0;
+            rpm[idx] = esc.rpm();
+            count[idx] = 0;
+        } else {
+            temperature[idx] = 0;
+            voltage[idx] = 0;
+            current[idx] = 0;
+            totalcurrent[idx] = 0;
+            rpm[idx] = 0;
+            count[idx] = 0;
+        }
+
+        // Send ESC telemetry in groups of 4
+        if ((ii % 4) == 3) {
+
+            if (dataAvailable) {
+                if (!HAVE_PAYLOAD_SPACE((mavlink_channel_t) mav_chan, ESC_TELEMETRY_1_TO_4)) {
+                    continue;
+                }
+
+                switch (ii) {
+                case 3:
+                    mavlink_msg_esc_telemetry_1_to_4_send((mavlink_channel_t) mav_chan, temperature, voltage, current, totalcurrent, rpm, count);
+                    break;
+                case 7:
+                    mavlink_msg_esc_telemetry_5_to_8_send((mavlink_channel_t) mav_chan, temperature, voltage, current, totalcurrent, rpm, count);
+                    break;
+                case 11:
+                    mavlink_msg_esc_telemetry_9_to_12_send((mavlink_channel_t) mav_chan, temperature, voltage, current, totalcurrent, rpm, count);
+                    break;
+                case 15:
+                    mavlink_msg_esc_telemetry_13_to_16_send((mavlink_channel_t) mav_chan, temperature, voltage, current, totalcurrent, rpm, count);
+                    break;
+                default:
+                    break;
+                }
+            }
+
+            dataAvailable = false;
+        }
+    }
+}
+#endif
 
 // send servo messages over CAN
 void AP_PiccoloCAN::send_servo_messages(void)
 {
     AP_HAL::CANFrame txFrame {};
+
+    uint64_t timeout = AP_HAL::micros64() + 1000ULL;
 
     // No servos are selected? Don't send anything!
     if (_srv_bm == 0x00) {
@@ -445,7 +698,7 @@ void AP_PiccoloCAN::send_servo_messages(void)
                 // Servo is not enabled
                 encodeServo_EnablePacket(&txFrame);
                 txFrame.id |= (idx + 1);
-                write_frame(txFrame, 1000);
+                write_frame(txFrame, timeout);
             } else if (_servos[idx].newCommand) {
                 // A new command is provided
                 send_cmd = true;
@@ -467,7 +720,7 @@ void AP_PiccoloCAN::send_servo_messages(void)
             // Broadcast the command to all servos
             txFrame.id |= 0xFF;
 
-            write_frame(txFrame, 1000);
+            write_frame(txFrame, timeout);
         }
     }
 }
@@ -477,6 +730,8 @@ void AP_PiccoloCAN::send_servo_messages(void)
 void AP_PiccoloCAN::send_esc_messages(void)
 {
     AP_HAL::CANFrame txFrame {};
+
+    uint64_t timeout = AP_HAL::micros64() + 1000ULL;
 
     // No ESCs are selected? Don't send anything
     if (_esc_bm == 0x00) {
@@ -513,7 +768,7 @@ void AP_PiccoloCAN::send_esc_messages(void)
                 if (is_esc_present(idx) && !is_esc_enabled(idx)) {
                     encodeESC_EnablePacket(&txFrame);
                     txFrame.id |= (idx + 1);
-                    write_frame(txFrame, 1000);
+                    write_frame(txFrame, timeout);
                 }
                 else if (_escs[idx].newCommand) {
                     send_cmd = true;
@@ -538,7 +793,7 @@ void AP_PiccoloCAN::send_esc_messages(void)
                 // Broadcast the command to all ESCs
                 txFrame.id |= 0xFF;
 
-                write_frame(txFrame, 1000);
+                write_frame(txFrame, timeout);
             }
         }
 
@@ -551,7 +806,7 @@ void AP_PiccoloCAN::send_esc_messages(void)
         // Set the ESC address to the broadcast ID (0xFF)
         txFrame.id |= 0xFF;
 
-        write_frame(txFrame, 1000);
+        write_frame(txFrame, timeout);
     }
 }
 
@@ -607,6 +862,8 @@ void AP_PiccoloCAN::send_ecu_messages(void)
 {
     AP_HAL::CANFrame txFrame {};
 
+    const uint64_t timeout = AP_HAL::micros64() + 1000ULL;
+
     // No ECU node id set, don't send anything
     if (_ecu_id == 0) {
         return;
@@ -618,7 +875,7 @@ void AP_PiccoloCAN::send_ecu_messages(void)
 
         _ecu_info.newCommand = false;
 
-        write_frame(txFrame, 1000);
+        write_frame(txFrame, timeout);
     }
 }
 
@@ -633,22 +890,6 @@ bool AP_PiccoloCAN::handle_ecu_message(AP_HAL::CANFrame &frame)
 }
 #endif // AP_EFI_CURRAWONG_ECU_ENABLED
 
-
-bool AP_PiccoloCAN::handle_cortex_message(AP_HAL::CANFrame &frame)
-{
-#if AP_GENERATOR_CORTEX_ENABLED
-    // Get the generator instance
-    AP_Generator_Cortex* gen = AP_Generator_Cortex::get_instance();
-
-    if (gen != nullptr) {
-        return gen->handle_message(frame, *this);
-    }
-#endif // AP_GENERATOR_CORTEX_ENABLED
-
-    return false;
-}
-
-
 /**
  * Check if a given servo channel is "active" (has been configured for Piccolo control output)
  */
@@ -659,7 +900,7 @@ bool AP_PiccoloCAN::is_servo_channel_active(uint8_t chan)
         return false;
     }
 
-    SRV_Channel::Function function = SRV_Channels::channel_function(chan);
+    SRV_Channel::Aux_servo_function_t function = SRV_Channels::channel_function(chan);
 
     // Ignore if the servo channel does not have a function assigned
     if (function <= SRV_Channel::k_none) {
@@ -686,7 +927,7 @@ bool AP_PiccoloCAN::is_esc_channel_active(uint8_t chan)
     }
 
     // Check if a motor function is assigned for this motor channel
-    SRV_Channel::Function motor_function = SRV_Channels::get_motor_function(chan);
+    SRV_Channel::Aux_servo_function_t motor_function = SRV_Channels::get_motor_function(chan);
 
     if (SRV_Channels::function_assigned(motor_function)) {
         return true;
@@ -699,26 +940,26 @@ bool AP_PiccoloCAN::is_esc_channel_active(uint8_t chan)
 /**
  * Determine if a servo is present on the CAN bus (has telemetry data been received)
  */
-bool AP_PiccoloCAN::is_servo_present(uint8_t chan, uint32_t timeout_us)
+bool AP_PiccoloCAN::is_servo_present(uint8_t chan, uint64_t timeout_ms)
 {
     if (chan >= PICCOLO_CAN_MAX_NUM_SERVO) {
         return false;
     }
 
-    return _servos[chan].is_connected(timeout_us);
+    return _servos[chan].is_connected(timeout_ms);
 }
 
 
 /**
  * Determine if an ESC is present on the CAN bus (has telemetry data been received)
  */
-bool AP_PiccoloCAN::is_esc_present(uint8_t chan, uint32_t timeout_us)
+bool AP_PiccoloCAN::is_esc_present(uint8_t chan, uint64_t timeout_ms)
 {
     if (chan >= PICCOLO_CAN_MAX_NUM_ESC) {
         return false;
     }
 
-    return _escs[chan].is_connected(timeout_us);
+    return _escs[chan].is_connected(timeout_ms);
 }
 
 
@@ -761,37 +1002,143 @@ bool AP_PiccoloCAN::is_esc_enabled(uint8_t chan)
 bool AP_PiccoloCAN::pre_arm_check(char* reason, uint8_t reason_len)
 {
     // Check that each required servo is present on the bus
-    for (uint8_t ii = 0; ii < PICCOLO_CAN_MAX_NUM_SERVO; ii++) {
+    //for (uint8_t ii = 0; ii < PICCOLO_CAN_MAX_NUM_SERVO; ii++) {
 
-        if (is_servo_channel_active(ii)) {
+    //     if (is_servo_channel_active(ii)) {
 
-            if (!is_servo_present(ii)) {
-                snprintf(reason, reason_len, "Servo %u not detected", ii + 1);
-                return false;
-            }
-        }
-    }
+    //         if (!is_servo_present(ii)) {
+    //             snprintf(reason, reason_len, "Servo %u not detected", ii + 1);
+    //             return false;
+    //         }
+    //     }
+    // }
 
     // Check that each required ESC is present on the bus
-    for (uint8_t ii = 0; ii < PICCOLO_CAN_MAX_NUM_ESC; ii++) {
+  //  for (uint8_t ii = 0; ii < PICCOLO_CAN_MAX_NUM_ESC; ii++) {
 
         // Skip any ESC channels where the motor channel is not enabled
-        if (is_esc_channel_active(ii)) {
+    //     if (is_esc_channel_active(ii)) {
 
-            if (!is_esc_present(ii)) {
-                snprintf(reason, reason_len, "ESC %u not detected", ii + 1);
-                return false;
-            }
+    //         if (!is_esc_present(ii)) {
+    //             snprintf(reason, reason_len, "ESC %u not detected", ii + 1);
+    //             return false;
+    //         }
 
-            if (_escs[ii].is_hw_inhibited()) {
-                snprintf(reason, reason_len, "ESC %u is hardware inhibited", (ii + 1));
-                return false;
-            }
-        }
-    }
+    //         if (_escs[ii].is_hw_inhibited()) {
+    //             snprintf(reason, reason_len, "ESC %u is hardware inhibited", (ii + 1));
+    //             return false;
+    //         }
+    //     }
+    // }
 
     return true;
 }
-
-
-#endif // AP_PICCOLOCAN_ENABLED
+void AP_PiccoloCAN::send_CMA_messages()
+{
+    AP_HAL::CANFrame txFrame {};
+    uint64_t timeout = AP_HAL::micros64() + 1000ULL;
+    PROPELLRE_cm_send1_cmd_t CMD_sent_cmd;
+    memset(&CMD_sent_cmd, 0, sizeof(PROPELLRE_cm_send1_cmd_t));
+    WITH_SEMAPHORE(_telem_sem);
+   CMD_sent_cmd.motor1 =  motor_speed(_scaled_output[0],_motor_reverse[0]) ;//PROPELLRE_CM_speed[0];
+   CMD_sent_cmd.motor2 =  0;//PROPELLRE_CM_fower[0];
+   CMD_sent_cmd.motor3 = 0;
+   CMD_sent_cmd.motor4 =  motor_speed(_scaled_output[1],_motor_reverse[1]) ;//PROPELLRE_CM_speed[1]; 
+   CMD_sent_cmd.motor5 =  _motor_reverse[1];//PROPELLRE_CM_fower[1];
+   CMD_sent_cmd.motor6 = 0;
+   CMD_sent_cmd.motor7 = motor_speed(_scaled_output[2],_motor_reverse[2]) ;//PROPELLRE_CM_speed[2];
+   CMD_sent_cmd.motor8 =  _motor_reverse[2];//PROPELLRE_CM_fower[2];
+   CMD_sent_cmd.motor9 =0;
+   CMD_sent_cmd.motor10 =  motor_speed(_scaled_output[3],_motor_reverse[3]) ;//PROPELLRE_CM_speed[3];
+   CMD_sent_cmd.motor11 =  _motor_reverse[3];//PROPELLRE_CM_fower[3];
+   CMD_sent_cmd.motor12 = 0; 
+      // 第1字节 = 08
+txFrame = {((uint16_t)PROPELLRE_CM_SEND1 & AP_HAL::CANFrame::MaskStdID), CMD_sent_cmd.data, sizeof(CMD_sent_cmd.data)};
+write_frame(txFrame , timeout);
+}
+void AP_PiccoloCAN::send_CMB_messages()
+{
+    AP_HAL::CANFrame txFrame {};
+    uint64_t timeout = AP_HAL::micros64() + 1000ULL;
+    PROPELLRE_cm_send2_cmd_t CMD_sent_cmd1;
+    memset(&CMD_sent_cmd1, 0, sizeof(PROPELLRE_cm_send2_cmd_t));
+    WITH_SEMAPHORE(_telem_sem);
+   //CMD_sent_cmd1.motor1 = 0x0808;
+   CMD_sent_cmd1.motor1 =  motor_speed(_scaled_output[4],_motor_reverse[4]) ;//PROPELLRE_CM_speed[4];
+   CMD_sent_cmd1.motor2 =  _motor_reverse[4];//PROPELLRE_CM_fower[4];
+   CMD_sent_cmd1.motor3 = 0;
+   CMD_sent_cmd1.motor4 = motor_speed(_scaled_output[5],_motor_reverse[5]) ;//PROPELLRE_CM_speed[5]; 
+   CMD_sent_cmd1.motor5 =  _motor_reverse[5];//PROPELLRE_CM_fower[5];
+   CMD_sent_cmd1.motor6 = 0;
+   CMD_sent_cmd1.motor7 =  _scaled_output[6];//PROPELLRE_CM_speed[6];
+   CMD_sent_cmd1.motor8 =  _motor_reverse[6];//PROPELLRE_CM_fower[6];
+   CMD_sent_cmd1.motor9 =0;
+   CMD_sent_cmd1.motor10 =  _scaled_output[7];//PROPELLRE_CM_speed[7];
+   CMD_sent_cmd1.motor11 =  _motor_reverse[7];//PROPELLRE_CM_fower[7];
+   CMD_sent_cmd1.motor12 = 0;
+txFrame = {((uint16_t)PROPELLRE_CM_SEND2 & AP_HAL::CANFrame::MaskStdID), CMD_sent_cmd1.data, sizeof(CMD_sent_cmd1.data)};
+write_frame(txFrame , timeout);
+}
+void AP_PiccoloCAN::send_CMC_messages()
+{
+    AP_HAL::CANFrame txFrame {};
+    uint64_t timeout = AP_HAL::micros64() + 1000ULL;
+    PROPELLRE_cm_send3_cmd_t CMD_sent_cmd2;
+    memset(&CMD_sent_cmd2, 0, sizeof(PROPELLRE_cm_send3_cmd_t));
+    WITH_SEMAPHORE(_telem_sem);
+   CMD_sent_cmd2.motor1 = _scaled_output[8];//PROPELLRE_CM_speed[8];
+   CMD_sent_cmd2.motor2 =  _motor_reverse[8];//PROPELLRE_CM_fower[8];
+   CMD_sent_cmd2.motor3 = 0;
+   CMD_sent_cmd2.motor4 =   _scaled_output[9];//PROPELLRE_CM_speed[9]; 
+   CMD_sent_cmd2.motor5 =  _motor_reverse[9];//PROPELLRE_CM_fower[9];
+   CMD_sent_cmd2.motor6 = 0;
+   CMD_sent_cmd2.motor7 =  _scaled_output[10];//PROPELLRE_CM_speed[10];
+   CMD_sent_cmd2.motor8 =  _motor_reverse[10];//PROPELLRE_CM_fower[10];
+   CMD_sent_cmd2.motor9 =0;
+   CMD_sent_cmd2.motor10 =   _scaled_output[11];//PROPELLRE_CM_speed[11];
+   CMD_sent_cmd2.motor11 =  _motor_reverse[11];//PROPELLRE_CM_fower[11];
+   CMD_sent_cmd2.motor12 = 0;
+txFrame = {((uint16_t)PROPELLRE_CM_SEND3 & AP_HAL::CANFrame::MaskStdID), CMD_sent_cmd2.data, sizeof(CMD_sent_cmd2.data)};
+write_frame(txFrame , timeout);
+}
+void AP_PiccoloCAN::send_CMD_messages()
+{
+    AP_HAL::CANFrame txFrame {};
+    uint64_t timeout = AP_HAL::micros64() + 1000ULL;
+    PROPELLRE_cm_send4_cmd_t CMD_sent_cmd3;
+    memset(&CMD_sent_cmd3, 0, sizeof(PROPELLRE_cm_send4_cmd_t));
+    WITH_SEMAPHORE(_telem_sem);
+   CMD_sent_cmd3.motor1 =  _scaled_output[12];//PROPELLRE_CM_speed[12];
+   CMD_sent_cmd3.motor2 = _motor_reverse[12];//PROPELLRE_CM_fower[12];
+   CMD_sent_cmd3.motor3 = 0;
+   CMD_sent_cmd3.motor4 =  _scaled_output[13];//PROPELLRE_CM_speed[13]; 
+   CMD_sent_cmd3.motor5 =  _motor_reverse[13];//PROPELLRE_CM_fower[13];
+   CMD_sent_cmd3.motor6 = 0;
+   CMD_sent_cmd3.motor7 =  _scaled_output[14];//PROPELLRE_CM_speed[14];
+   CMD_sent_cmd3.motor8 =  _motor_reverse[14];//PROPELLRE_CM_fower[14];
+   CMD_sent_cmd3.motor9 =0;
+   CMD_sent_cmd3.motor10 = _scaled_output[15];//PROPELLRE_CM_speed[15];
+   CMD_sent_cmd3.motor11 = _motor_reverse[15];// PROPELLRE_CM_fower[15];
+   CMD_sent_cmd3.motor12 =0;
+txFrame = {((uint16_t)PROPELLRE_CM_SEND4 & AP_HAL::CANFrame::MaskStdID), CMD_sent_cmd3.data, sizeof(CMD_sent_cmd3.data)};
+write_frame(txFrame , timeout);
+}
+uint16_t AP_PiccoloCAN:: motor_speed(double pwm,int forward)
+{
+   uint16_t speed;
+    if (pwm> 1491 && pwm < 1510)
+    {
+        speed=1000;
+        return speed;
+    }
+   else if (pwm <= 1491 && pwm >= 1100&&!forward) {
+     
+       speed=(uint16_t)MAX(((1000-2000)*(pwm - 1051)/(1490 - 1051) + 2000),0);
+       return speed;
+    } else if (pwm <= 1900 && pwm >= 1510&&forward) {
+         speed= (uint16_t)MAX(((2000-1000)*(pwm - 1520)/(1900 - 1510) + 1000),0);
+        return speed;
+   }
+    return 0;
+}
+#endif // HAL_PICCOLO_CAN_ENABLE

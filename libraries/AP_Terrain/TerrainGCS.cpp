@@ -32,16 +32,14 @@
 
 extern const AP_HAL::HAL& hal;
 
-#if HAL_GCS_ENABLED
 /*
   request any missing 4x4 grids from a block, given a grid_cache
  */
-bool AP_Terrain::request_missing(GCS_MAVLINK &link, struct grid_cache &gcache)
+bool AP_Terrain::request_missing(mavlink_channel_t chan, struct grid_cache &gcache)
 {
-    if (!HAVE_PAYLOAD_SPACE(link.get_chan(), TERRAIN_REQUEST)) {
-        return false;
-    }
-
+#if !HAL_GCS_ENABLED
+    return false;
+#else
     struct grid_block &grid = gcache.grid;
 
     if (options.get() & uint16_t(Options::DisableDownload)) {
@@ -54,7 +52,7 @@ bool AP_Terrain::request_missing(GCS_MAVLINK &link, struct grid_cache &gcache)
     }
 
     // see if we are waiting for disk read
-    if (gcache.state == GRID_CACHE_DISKWAIT && !diskless()) {
+    if (gcache.state == GRID_CACHE_DISKWAIT) {
         // don't request data from the GCS till we know it's not on disk
         return false;
     }
@@ -65,39 +63,39 @@ bool AP_Terrain::request_missing(GCS_MAVLINK &link, struct grid_cache &gcache)
         return false;
     }
 
+    if (!HAVE_PAYLOAD_SPACE(chan, TERRAIN_REQUEST)) {
+        // not enough buffer space
+        return false;
+    }
+
     /*
       ask the GCS to send a set of 4x4 grids
      */
-    const mavlink_terrain_request_t packet {
-        bitmap_mask & ~grid.bitmap,
-        grid.lat,
-        grid.lon,
-        (uint16_t)grid_spacing
-    };
-    mavlink_msg_terrain_request_send_struct(link.get_chan(), &packet);
-    last_request_time_ms[link.get_chan()] = AP_HAL::millis();
+    mavlink_msg_terrain_request_send(chan, grid.lat, grid.lon, grid_spacing, bitmap_mask & ~grid.bitmap);
+    last_request_time_ms[chan] = AP_HAL::millis();
 
     return true;
+#endif
 }
 
 /*
   request any missing 4x4 grids from a block
  */
-bool AP_Terrain::request_missing(GCS_MAVLINK &link, const struct grid_info &info)
+bool AP_Terrain::request_missing(mavlink_channel_t chan, const struct grid_info &info)
 {
     // find the grid
     struct grid_cache &gcache = find_grid_cache(info);
-    return request_missing(link, gcache);
+    return request_missing(chan, gcache);
 }
 
 /*
   send any pending cache requests
  */
-bool AP_Terrain::send_cache_request(GCS_MAVLINK &link)
+bool AP_Terrain::send_cache_request(mavlink_channel_t chan)
 {
     for (uint16_t i=0; i<cache_size; i++) {
         if (cache[i].state >= GRID_CACHE_VALID) {
-            if (request_missing(link, cache[i])) {
+            if (request_missing(chan, cache[i])) {
                 return true;
             }
         }
@@ -108,7 +106,7 @@ bool AP_Terrain::send_cache_request(GCS_MAVLINK &link)
 /*
   send any pending terrain request to the GCS
  */
-void AP_Terrain::send_request(GCS_MAVLINK &link)
+void AP_Terrain::send_request(mavlink_channel_t chan)
 {
     if (!allocate()) {
         // not enabled
@@ -120,14 +118,19 @@ void AP_Terrain::send_request(GCS_MAVLINK &link)
 
     Location loc;
     if (!AP::ahrs().get_location(loc)) {
-        // we don't know where we are. Request any cached blocks.
+        // we don't know where we are. Send a report and request any cached blocks.
         // this allows for download of mission items when we have no GPS lock
-        send_cache_request(link);
+        loc = {};
+        send_terrain_report(chan, loc, true);
+        send_cache_request(chan);
         return;
     }
 
+    // always send a terrain report
+    send_terrain_report(chan, loc, true);
+
     // did we request recently?
-    if (AP_HAL::millis() - last_request_time_ms[link.get_chan()] < 2000) {
+    if (AP_HAL::millis() - last_request_time_ms[chan] < 2000) {
         // too soon to request again
         return;
     }
@@ -136,7 +139,7 @@ void AP_Terrain::send_request(GCS_MAVLINK &link)
     struct grid_info info;
     calculate_grid_info(loc, info);
 
-    if (request_missing(link, info)) {
+    if (request_missing(chan, info)) {
         return;
     }
 
@@ -144,17 +147,16 @@ void AP_Terrain::send_request(GCS_MAVLINK &link)
     // mission items, rally items, squares surrounding our current
     // location, favourite holiday destination, scripting, height
     // reference location, ....
-    if (send_cache_request(link)) {
+    if (send_cache_request(chan)) {
         return;
     }
 
     // request the current loc last to ensure it has highest last
     // access time
-    if (request_missing(link, info)) {
+    if (request_missing(chan, info)) {
         return;
     }
 }
-#endif  // HAL_GCS_ENABLED
 
 /*
   count bits in a uint64_t
@@ -194,45 +196,25 @@ void AP_Terrain::get_statistics(uint16_t &pending, uint16_t &loaded) const
     }
 }
 
-#if HAL_GCS_ENABLED
-/*
+/* 
    handle terrain messages from GCS
  */
-void AP_Terrain::handle_message(GCS_MAVLINK &link, const mavlink_message_t &msg)
+void AP_Terrain::handle_data(mavlink_channel_t chan, const mavlink_message_t &msg)
 {
-    switch (msg.msgid) {
-    case MAVLINK_MSG_ID_TERRAIN_DATA:
-        return handle_terrain_data(msg);
-    case MAVLINK_MSG_ID_TERRAIN_CHECK:
-        return handle_terrain_check(link, msg);
-    // default:
-        // shouldn't have been called
+    if (msg.msgid == MAVLINK_MSG_ID_TERRAIN_DATA) {
+        handle_terrain_data(msg);
+    } else if (msg.msgid == MAVLINK_MSG_ID_TERRAIN_CHECK) {
+        handle_terrain_check(chan, msg);
     }
 }
 
-/*
-   send a TERRAIN_REPORT for the current location
- */
-void AP_Terrain::send_report(GCS_MAVLINK &link)
-{
-    Location loc;
-    if (!AP::ahrs().get_location(loc)) {
-        loc = {};
-    }
-
-    send_terrain_report(link, loc, true);
-}
 
 /* 
    send a TERRAIN_REPORT for a location
  */
-void AP_Terrain::send_terrain_report(GCS_MAVLINK &link, const Location &loc, bool extrapolate)
+void AP_Terrain::send_terrain_report(mavlink_channel_t chan, const Location &loc, bool extrapolate)
 {
 #if HAL_GCS_ENABLED
-    if (!HAVE_PAYLOAD_SPACE(link.get_chan(), TERRAIN_REPORT)) {
-        return;
-    }
-
     float terrain_height = 0;
     uint16_t spacing = 0;
     if (height_amsl(loc, terrain_height)) {
@@ -249,31 +231,25 @@ void AP_Terrain::send_terrain_report(GCS_MAVLINK &link, const Location &loc, boo
     float current_height = 0.0f;
     height_above_terrain(current_height, extrapolate);
 
-    const mavlink_terrain_report_t packet {
-        loc.lat,
-        loc.lng,
-        terrain_height,
-        current_height,
-        spacing,
-        pending,
-        loaded
-    };
-
-    mavlink_msg_terrain_report_send_struct(link.get_chan(), &packet);
+    if (HAVE_PAYLOAD_SPACE(chan, TERRAIN_REPORT)) {
+        mavlink_msg_terrain_report_send(chan, loc.lat, loc.lng, spacing, 
+                                        terrain_height, current_height,
+                                        pending, loaded);
+    }
 #endif
 }
 
 /* 
    handle TERRAIN_CHECK messages from GCS
  */
-void AP_Terrain::handle_terrain_check(GCS_MAVLINK &link, const mavlink_message_t &msg)
+void AP_Terrain::handle_terrain_check(mavlink_channel_t chan, const mavlink_message_t &msg)
 {
     mavlink_terrain_check_t packet;
     mavlink_msg_terrain_check_decode(&msg, &packet);
     Location loc;
     loc.lat = packet.lat;
     loc.lng = packet.lon;
-    send_terrain_report(link, loc, false);
+    send_terrain_report(chan, loc, false);
 }
 
 /* 
@@ -312,9 +288,7 @@ void AP_Terrain::handle_terrain_data(const mavlink_message_t &msg)
     gcache.grid.bitmap |= ((uint64_t)1) << packet.gridbit;
     
     // mark dirty for disk IO
-    if (!diskless()) {
-        gcache.state = GRID_CACHE_DIRTY;
-    }
+    gcache.state = GRID_CACHE_DIRTY;
     
 #if TERRAIN_DEBUG
     hal.console->printf("Filled bit %u idx_x=%u idx_y=%u\n", 
@@ -338,7 +312,6 @@ void AP_Terrain::handle_terrain_data(const mavlink_message_t &msg)
     // see if we need to schedule some disk IO
     update();
 }
-#endif  // HAL_GCS_ENABLED
 
 
 #endif // AP_TERRAIN_AVAILABLE

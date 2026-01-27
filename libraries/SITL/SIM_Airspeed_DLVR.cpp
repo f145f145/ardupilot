@@ -1,7 +1,3 @@
-#include "SIM_config.h"
-
-#if AP_SIM_AIRSPEED_DLVR_ENABLED
-
 #include "SIM_Airspeed_DLVR.h"
 
 #include "SITL.h"
@@ -69,8 +65,9 @@ void SITL::Airspeed_DLVR::update(const class Aircraft &aircraft)
     float sim_alt = AP::sitl()->state.altitude;
     sim_alt += 2 * rand_float();
 
-    // To Do: Add a sensor board temperature offset parameter
-    temperature = AP_Baro::get_temperatureC_for_alt_amsl(sim_alt);
-}
+    float sigma, delta, theta;
+    AP_Baro::SimpleAtmosphere(sim_alt * 0.001f, sigma, delta, theta);
 
-#endif  // AP_SIM_AIRSPEED_DLVR_ENABLED
+    // To Do: Add a sensor board temperature offset parameter
+    temperature = (KELVIN_TO_C(SSL_AIR_TEMPERATURE * theta)) + 25.0;
+}

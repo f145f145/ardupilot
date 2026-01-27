@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env python
 
 """
 Parses a log file and shows how the solution status changed over time
@@ -6,6 +6,8 @@ Parses a log file and shows how the solution status changed over time
 AP_FLAKE8_CLEAN
 
 """
+
+from __future__ import print_function
 
 import optparse
 import sys
@@ -15,11 +17,8 @@ from pymavlink import mavutil
 
 
 class SolutionStatusChange(object):
-    def __init__(self, master, core=None):
+    def __init__(self, master):
         self.master = master
-        self.core = core
-        if self.core is not None:
-            self.core = set(self.core)
 
     def progress(self, text):
         '''emit text with possible timestamps etc'''
@@ -47,21 +46,19 @@ class SolutionStatusChange(object):
             "using_gps": 13,
             "gps_glitching": 14,
             "gps_quality_good": 15,
-            "initialized": 16,
-            "rejecting_airspeed": 17,
-            "deadreckoning": 18,
+            "initalized": 16,
         }
 
         desired_type = "XKF4"
         old_message_per_core = {}
         while True:
             m = self.conn.recv_match(type=desired_type)
+            if m.C != 0:
+                continue
             if m is None:
                 break
             if m.C not in old_message_per_core:
                 old_message_per_core[m.C] = m
-                continue
-            if self.core is not None and m.C not in self.core:
                 continue
             current = old_message_per_core[m.C]
             if m.SS == current.SS:
@@ -89,9 +86,6 @@ class SolutionStatusChange(object):
 if __name__ == '__main__':
     parser = optparse.OptionParser("solution-status-change.py [options]")
 
-    parser.add_option("", "--core", action="append", type="int",
-                      default=[], help="core to show (default is all)")
-
     (opts, args) = parser.parse_args()
 
     if len(args) < 1:
@@ -100,8 +94,5 @@ if __name__ == '__main__':
 
     master = args[0]
 
-    if len(opts.core) == 0:
-        opts.core = None
-
-    tester = SolutionStatusChange(master, core=opts.core)
+    tester = SolutionStatusChange(master)
     tester.run()

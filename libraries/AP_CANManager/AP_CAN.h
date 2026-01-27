@@ -16,6 +16,7 @@ public:
     enum class Protocol : uint8_t {
         None = 0,
         DroneCAN = 1,
+        PropellerCAN=2,
         // 2 was KDECAN -- do not re-use
         // 3 was ToshibaCAN -- do not re-use
         PiccoloCAN = 4,
@@ -28,6 +29,6 @@ public:
         Benewake = 11,
         Scripting2 = 12,
         TOFSenseP = 13,
-        RadarCAN = 14,  // used by NanoRadar and Hexsoon
+        NanoRadar = 14,
     };
 };

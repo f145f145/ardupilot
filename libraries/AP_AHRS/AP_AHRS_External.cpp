@@ -22,16 +22,13 @@ bool AP_AHRS_External::healthy() const {
 
 void AP_AHRS_External::get_results(AP_AHRS_Backend::Estimates &results)
 {
+    Quaternion quat;
     auto &extahrs = AP::externalAHRS();
     const AP_InertialSensor &_ins = AP::ins();
-    if (!extahrs.get_quaternion(results.quaternion)) {
-        results.attitude_valid = false;
+    if (!extahrs.get_quaternion(quat)) {
         return;
     }
-    results.attitude_valid = true;
-    results.quaternion.rotation_matrix(results.dcm_matrix);
-    // note that this is suspect; we are rotating the matrix and
-    // eulers away from alignment with the quaternion:
+    quat.rotation_matrix(results.dcm_matrix);
     results.dcm_matrix = results.dcm_matrix * AP::ahrs().get_rotation_vehicle_body_to_autopilot_body();
     results.dcm_matrix.to_euler(&results.roll_rad, &results.pitch_rad, &results.yaw_rad);
 
@@ -48,13 +45,12 @@ void AP_AHRS_External::get_results(AP_AHRS_Backend::Estimates &results)
     const Vector3f accel_ef = results.dcm_matrix * AP::ahrs().get_rotation_autopilot_body_to_vehicle_body() * accel;
     results.accel_ef = accel_ef;
 
-    results.velocity_NED_valid = AP::externalAHRS().get_velocity_NED(results.velocity_NED);
-    // a derivative of the vertical position in m/s which is kinematically consistent with the vertical position is required by some control loops.
-    // This is different to the vertical velocity from the EKF which is not always consistent with the vertical position due to the various errors that are being corrected for.
-    results.vert_pos_rate_D_valid = AP::externalAHRS().get_speed_down(results.vert_pos_rate_D);
-
-
     results.location_valid = AP::externalAHRS().get_location(results.location);
+}
+
+bool AP_AHRS_External::get_quaternion(Quaternion &quat) const
+{
+    return AP::externalAHRS().get_quaternion(quat);
 }
 
 Vector2f AP_AHRS_External::groundspeed_vector()
@@ -63,21 +59,21 @@ Vector2f AP_AHRS_External::groundspeed_vector()
 }
 
 
-bool AP_AHRS_External::get_relative_position_NED_origin(Vector3p &vec) const
+bool AP_AHRS_External::get_relative_position_NED_origin(Vector3f &vec) const
 {
     auto &extahrs = AP::externalAHRS();
     Location loc, orgn;
     if (extahrs.get_origin(orgn) &&
         extahrs.get_location(loc)) {
         const Vector2f diff2d = orgn.get_distance_NE(loc);
-        vec = Vector3p(diff2d.x, diff2d.y,
+        vec = Vector3f(diff2d.x, diff2d.y,
                        -(loc.alt - orgn.alt)*0.01);
         return true;
     }
     return false;
 }
 
-bool AP_AHRS_External::get_relative_position_NE_origin(Vector2p &posNE) const
+bool AP_AHRS_External::get_relative_position_NE_origin(Vector2f &posNE) const
 {
     auto &extahrs = AP::externalAHRS();
 
@@ -86,11 +82,11 @@ bool AP_AHRS_External::get_relative_position_NE_origin(Vector2p &posNE) const
         !extahrs.get_origin(orgn)) {
         return false;
     }
-    posNE = orgn.get_distance_NE_postype(loc);
+    posNE = orgn.get_distance_NE(loc);
     return true;
 }
 
-bool AP_AHRS_External::get_relative_position_D_origin(postype_t &posD) const
+bool AP_AHRS_External::get_relative_position_D_origin(float &posD) const
 {
     auto &extahrs = AP::externalAHRS();
 
@@ -101,6 +97,16 @@ bool AP_AHRS_External::get_relative_position_D_origin(postype_t &posD) const
     }
     posD = -(loc.alt - orgn.alt)*0.01;
     return true;
+}
+
+bool AP_AHRS_External::get_velocity_NED(Vector3f &vec) const
+{
+    return AP::externalAHRS().get_velocity_NED(vec);
+}
+
+bool AP_AHRS_External::get_vert_pos_rate_D(float &velocity) const
+{
+    return AP::externalAHRS().get_speed_down(velocity);
 }
 
 bool AP_AHRS_External::pre_arm_check(bool requires_position, char *failure_msg, uint8_t failure_msg_len) const

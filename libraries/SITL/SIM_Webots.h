@@ -18,9 +18,13 @@
 
 #pragma once
 
-#include "SIM_config.h"
+#include <AP_HAL/AP_HAL_Boards.h>
 
-#if AP_SIM_WEBOTS_ENABLED
+#ifndef HAL_SIM_WEBOTS_ENABLED
+#define HAL_SIM_WEBOTS_ENABLED (CONFIG_HAL_BOARD == HAL_BOARD_SITL)
+#endif
+
+#if HAL_SIM_WEBOTS_ENABLED
 
 #include <cmath>
 #include <AP_HAL/utility/Socket_native.h>
@@ -43,7 +47,7 @@ public:
 
     /* static object creator */
     static Aircraft *create(const char *frame_str) {
-        return NEW_NOTHROW Webots(frame_str);
+        return new Webots(frame_str);
     }
 
     
@@ -141,4 +145,4 @@ private:
 
 } // namespace SITL
 
-#endif // AP_SIM_WEBOTS_ENABLED
+#endif // HAL_SIM_WEBOTS_ENABLED

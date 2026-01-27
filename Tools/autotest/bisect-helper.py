@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env python
 
 '''A helper script for bisecting common problems when working with ArduPilot
 
@@ -24,8 +24,7 @@ git bisect reset
 git bisect good a7647e77d9 &&
   git bisect bad 153ad9539866f8d93a99e9998118bb090d2f747f &&
   git bisect run /tmp/bisect-helper.py --build \
-    --waf-configure-arg="--board pixflamingo" \
-    --build-failure-string="note: this is the location of the previous definition"
+    --waf-configure-arg="--board bebop"
 
 # Use a failing test to work out which commit broke things:
 cp Tools/autotest/bisect-helper.py /tmp
@@ -68,11 +67,13 @@ import traceback
 
 
 def get_exception_stacktrace(e):
-    ret = "%s\n" % e
-    ret += ''.join(traceback.format_exception(type(e),
-                                              value=e,
-                                              tb=e.__traceback__))
-    return ret
+    if sys.version_info[0] >= 3:
+        ret = "%s\n" % e
+        ret += ''.join(traceback.format_exception(type(e),
+                                                  value=e,
+                                                  tb=e.__traceback__))
+        return ret
+    return traceback.format_exc(e)
 
 
 class Bisect(object):

@@ -4,17 +4,14 @@ Common base class for each of the autotest suites
 AP_FLAKE8_CLEAN
 
 '''
-
-from __future__ import annotations
+from __future__ import print_function
 
 import abc
 import copy
 import errno
 import glob
-import io
 import math
 import os
-import pathlib
 import re
 import shutil
 import signal
@@ -37,7 +34,6 @@ import random
 import tempfile
 import threading
 import enum
-from inspect import currentframe, getframeinfo
 from pathlib import Path
 
 from MAVProxy.modules.lib import mp_util
@@ -73,10 +69,6 @@ class MAV_POS_TARGET_TYPE_MASK(enum.IntEnum):
     YAW_IGNORE = mavutil.mavlink.POSITION_TARGET_TYPEMASK_YAW_IGNORE
     YAW_RATE_IGNORE = mavutil.mavlink.POSITION_TARGET_TYPEMASK_YAW_RATE_IGNORE
     POS_ONLY   = VEL_IGNORE | ACC_IGNORE | YAW_IGNORE | YAW_RATE_IGNORE
-    ALT_ONLY   = (VEL_IGNORE | ACC_IGNORE | YAW_IGNORE | YAW_RATE_IGNORE |
-                  mavutil.mavlink.POSITION_TARGET_TYPEMASK_X_IGNORE |
-                  mavutil.mavlink.POSITION_TARGET_TYPEMASK_Y_IGNORE)
-    IGNORE_ALL = VEL_IGNORE | ACC_IGNORE | YAW_IGNORE | YAW_RATE_IGNORE | POS_IGNORE
     LAST_BYTE  = 0xF000
 
 
@@ -92,6 +84,17 @@ MAV_FRAMES_TO_TEST = [
 # get location of scripts
 testdir = os.path.dirname(os.path.realpath(__file__))
 
+# Check python version for abstract base class
+if sys.version_info[0] >= 3 and sys.version_info[1] >= 4:
+    ABC = abc.ABC
+else:
+    ABC = abc.ABCMeta('ABC', (), {})
+
+if sys.version_info[0] >= 3:
+    import io as StringIO  # srsly, we just did that.
+else:
+    import StringIO
+
 try:
     from itertools import izip as zip
 except ImportError:
@@ -106,6 +109,10 @@ class ErrorException(Exception):
 
 class AutoTestTimeoutException(ErrorException):
     pass
+
+
+if sys.version_info[0] < 3:
+    ConnectionResetError = AutoTestTimeoutException
 
 
 class WaitModeTimeout(AutoTestTimeoutException):
@@ -197,7 +204,6 @@ class Context(object):
     def __init__(self):
         self.parameters = []
         self.sitl_commandline_customised = False
-        self.reboot_sitl_was_done = False
         self.message_hooks = []
         self.collections = {}
         self.heartbeat_interval_ms = 1000
@@ -205,7 +211,6 @@ class Context(object):
         self.installed_scripts = []
         self.installed_modules = []
         self.overridden_message_rates = {}
-        self.raising_debug_trap_on_exceptions = False
 
 
 # https://stackoverflow.com/questions/616645/how-do-i-duplicate-sys-stdout-to-a-log-file-in-python
@@ -304,7 +309,7 @@ class Telem(object):
             return False
         return True
 
-    def do_read(self) -> bytes:
+    def do_read(self):
         try:
             data = self.port.recv(1024)
         except socket.error as e:
@@ -316,7 +321,7 @@ class Telem(object):
             self.progress("EOF")
             self.connected = False
             return bytes()
-        # print(f"Read {len(data)=} bytes {type(data)=}")
+#        self.progress("Read %u bytes" % len(data))
         return data
 
     def do_write(self, some_bytes):
@@ -334,458 +339,7 @@ class Telem(object):
         if not self.connected:
             if not self.connect():
                 return
-        return self.update_read()
-
-
-class IBusMessage(object):
-    def checksum_bytes(self, out):
-        checksum = 0xFFFF
-        for b in iter(out):
-            checksum -= b
-        return checksum
-
-
-class IBusResponse(IBusMessage):
-    def __init__(self, some_bytes):
-        self.len = some_bytes[0]
-        checksum = self.checksum_bytes(some_bytes[:self.len-2])
-        if checksum >> 8 != some_bytes[self.len-1]:
-            raise ValueError("Checksum bad (-1)")
-        if checksum & 0xff != some_bytes[self.len-2]:
-            raise ValueError("Checksum bad (-2)")
-        self.address = some_bytes[1] & 0x0F
-        self.handle_payload_bytes(some_bytes[2:self.len-2])
-
-
-class IBusResponse_DISCOVER(IBusResponse):
-    def handle_payload_bytes(self, payload_bytes):
-        if len(payload_bytes):
-            raise ValueError("Not expecting payload bytes (%u)" %
-                             (len(payload_bytes), ))
-
-
-class IBusResponse_GET_SENSOR_TYPE(IBusResponse):
-    def handle_payload_bytes(self, payload_bytes):
-        if len(payload_bytes) != 2:
-            raise ValueError("Expected 2 payload bytes")
-        self.sensor_type = payload_bytes[0]
-        self.sensor_length = payload_bytes[1]
-
-
-class IBusResponse_GET_SENSOR_VALUE(IBusResponse):
-    def handle_payload_bytes(self, payload_bytes):
-        self.sensor_value = payload_bytes
-
-    def get_sensor_value(self):
-        '''returns an integer based off content'''
-        ret = 0
-        for i in range(len(self.sensor_value)):
-            x = self.sensor_value[i]
-            ret = ret | (x << (i*8))
-        return ret
-
-
-class IBusRequest(IBusMessage):
-    def __init__(self, command, address):
-        self.command = command
-        self.address = address
-
-    def payload_bytes(self):
-        '''most requests don't have a payload'''
-        return bytearray()
-
-    def for_wire(self):
-        out = bytearray()
-        payload_bytes = self.payload_bytes()
-        payload_length = len(payload_bytes)
-        length = 1 + 1 + payload_length + 2  # len+cmd|adr+payloadlen+cksum
-        format_string = '<BB' + ('B' * payload_length)
-        out.extend(struct.pack(format_string,
-                               length,
-                               (self.command << 4) | self.address,
-                               *payload_bytes,
-                               ))
-        checksum = self.checksum_bytes(out)
-        out.extend(struct.pack("<BB", checksum & 0xff, checksum >> 8))
-        return out
-
-
-class IBusRequest_DISCOVER(IBusRequest):
-    def __init__(self, address):
-        super(IBusRequest_DISCOVER, self).__init__(0x08, address)
-
-
-class IBusRequest_GET_SENSOR_TYPE(IBusRequest):
-    def __init__(self, address):
-        super(IBusRequest_GET_SENSOR_TYPE, self).__init__(0x09, address)
-
-
-class IBusRequest_GET_SENSOR_VALUE(IBusRequest):
-    def __init__(self, address):
-        super(IBusRequest_GET_SENSOR_VALUE, self).__init__(0x0A, address)
-
-
-class IBus(Telem):
-    def __init__(self, destination_address):
-        super(IBus, self).__init__(destination_address)
-
-    def progress_tag(self):
-        return "IBus"
-
-    def packet_from_buffer(self, buffer):
-        t = buffer[1] >> 4
-        if t == 0x08:
-            return IBusResponse_DISCOVER(buffer)
-        if t == 0x09:
-            return IBusResponse_GET_SENSOR_TYPE(buffer)
-        if t == 0x0A:
-            return IBusResponse_GET_SENSOR_VALUE(buffer)
-        raise ValueError("Unknown response type (%u)" % t)
-
-    def update_read(self):
-        self.buffer += self.do_read()
-        while len(self.buffer):
-            msglen = self.buffer[0]
-            if len(self.buffer) < msglen:
-                return
-            packet = self.packet_from_buffer(self.buffer[:msglen])
-            self.buffer = self.buffer[msglen:]
-            return packet
-
-
-class WaitAndMaintain(object):
-    def __init__(self,
-                 test_suite,
-                 minimum_duration=None,
-                 progress_print_interval=1,
-                 timeout=30,
-                 epsilon=None,
-                 comparator=None,
-                 fn=None,
-                 fn_interval=None,
-                 ):
-        self.test_suite = test_suite
-        self.minimum_duration = minimum_duration
-        self.achieving_duration_start = None
-        self.timeout = timeout
-        self.epsilon = epsilon
-        self.last_progress_print = 0
-        self.progress_print_interval = progress_print_interval
-        self.comparator = comparator
-        if self.minimum_duration is not None:
-            if self.timeout < self.minimum_duration:
-                raise ValueError("timeout less than min duration")
-
-        self.fn = fn
-        self.fn_interval = fn_interval
-        self.last_fn_run_time = 0
-
-    def run(self):
-        self.announce_test_start()
-
-        tstart = self.test_suite.get_sim_time_cached()
-        while True:
-            now = self.test_suite.get_sim_time_cached()
-            current_value = self.get_current_value()
-            if now - self.last_progress_print > self.progress_print_interval:
-                self.print_progress(now, current_value)
-                self.last_progress_print = now
-
-            # check for timeout
-            if now - tstart > self.timeout:
-                self.print_failure_text(now, current_value)
-                raise self.timeoutexception()
-
-            # call supplied function if appropriate:
-            if (self.fn is not None and
-                    now - self.last_fn_run_time > self.fn_interval):
-                self.fn()
-                self.last_fn_run_time = now
-
-            # handle the case where we are are achieving our value:
-            if self.validate_value(current_value):
-                if self.achieving_duration_start is None:
-                    self.achieving_duration_start = now
-                if (self.minimum_duration is None or
-                        now - self.achieving_duration_start > self.minimum_duration):
-                    self.announce_success()
-                    return True
-                continue
-
-            # handle the case where we are not achieving our value:
-            self.achieving_duration_start = None
-
-    def progress(self, text):
-        self.test_suite.progress(text)
-
-    def announce_test_start(self):
-        self.progress(self.announce_start_text())
-
-    def announce_success(self):
-        self.progress(self.success_text())
-
-    def print_progress(self, now, value):
-        text = self.progress_text(value)
-        if self.achieving_duration_start is not None:
-            delta = now - self.achieving_duration_start
-            text += f" (maintain={delta:.1f}/{self.minimum_duration})"
-        self.progress(text)
-
-    def print_failure_text(self, now, value):
-        '''optionally print a more detailed error string'''
-        pass
-
-    def progress_text(self, value):
-        return f"want={self.get_target_value()} got={value}"
-
-    def validate_value(self, value):
-        target_value = self.get_target_value()
-        if self.comparator is not None:
-            return self.comparator(value, target_value)
-
-        if self.epsilon is not None:
-            return (abs(value - target_value) <= self.epsilon)
-
-        return value == target_value
-
-    def timeoutexception(self):
-        return AutoTestTimeoutException("Failed to attain or maintain value")
-
-    def success_text(self):
-        return f"{type(self)} Success"
-
-
-class WaitAndMaintainLocation(WaitAndMaintain):
-    def __init__(self, test_suite, target, accuracy=5, height_accuracy=1, **kwargs):
-        super(WaitAndMaintainLocation, self).__init__(test_suite, **kwargs)
-        self.target = target
-        self.height_accuracy = height_accuracy
-        self.accuracy = accuracy
-
-    def announce_start_text(self):
-        t = self.target
-        if self.height_accuracy is not None:
-            return ("Waiting for distance to Location (%.4f, %.4f, %.2f) (h_err<%f, v_err<%.2f " %
-                    (t.lat, t.lng, t.alt*0.01, self.accuracy, self.height_accuracy))
-        return ("Waiting for distance to Location (%.4f, %.4f) (h_err<%f" %
-                (t.lat, t.lng, self.accuracy))
-
-    def get_target_value(self):
-        return self.loc
-
-    def get_current_value(self):
-        return self.test_suite.mav.location()
-
-    def horizontal_error(self, value):
-        return self.test_suite.get_distance(value, self.target)
-
-    def vertical_error(self, value):
-        return math.fabs(value.alt*0.01 - self.target.alt*0.01)
-
-    def validate_value(self, value):
-        if self.horizontal_error(value) > self.accuracy:
-            return False
-
-        if self.height_accuracy is None:
-            return True
-
-        if self.vertical_error(value) > self.height_accuracy:
-            return False
-
-        return True
-
-    def success_text(self):
-        return "Reached location"
-
-    def timeoutexception(self):
-        return AutoTestTimeoutException("Failed to attain location")
-
-    def progress_text(self, current_value):
-        if self.height_accuracy is not None:
-            return (f"Want=({self.target.lat:.7f},{self.target.lng:.7f},{self.target.alt:.2f}) Got=({current_value.lat:.7f},{current_value.lng:.7f},{current_value.alt:.2f}) dist={self.horizontal_error(current_value):.2f} vdist={self.vertical_error(current_value):.2f}")  # noqa
-
-        return (f"Want=({self.target.lat},{self.target.lng}) distance={self.horizontal_error(current_value)}")
-
-
-class WaitAndMaintainEKFFlags(WaitAndMaintain):
-    '''Waits for EKF status flags to include required_flags and have
-    error_bits *not* set.'''
-    def __init__(self, test_suite, required_flags, error_bits, **kwargs):
-        super(WaitAndMaintainEKFFlags, self).__init__(test_suite, **kwargs)
-        self.required_flags = required_flags
-        self.error_bits = error_bits
-        self.last_EKF_STATUS_REPORT = None
-
-    def announce_start_text(self):
-        return f"Waiting for EKF value {self.required_flags}"
-
-    def get_current_value(self):
-        self.last_EKF_STATUS_REPORT = self.test_suite.assert_receive_message('EKF_STATUS_REPORT', timeout=10)
-        return self.last_EKF_STATUS_REPORT.flags
-
-    def validate_value(self, value):
-        if value & self.error_bits:
-            return False
-
-        if (value & self.required_flags) != self.required_flags:
-            return False
-
-        return True
-
-    def success_text(self):
-        return "EKF Flags OK"
-
-    def timeoutexception(self):
-        self.progress("Last EKF status report:")
-        self.progress(self.test_suite.dump_message_verbose(self.last_EKF_STATUS_REPORT))
-
-        return AutoTestTimeoutException(f"Failed to get EKF.flags={self.required_flags}")
-
-    def progress_text(self, current_value):
-        error_bits = current_value & self.error_bits
-        return (f"Want={self.required_flags} got={current_value} errors={error_bits}")
-
-    def ekf_flags_string(self, bits):
-        ret = []
-        for i in range(0, 16):
-            bit = 1 << i
-            try:
-                if not bits & bit:
-                    continue
-                name = mavutil.mavlink.enums["ESTIMATOR_STATUS_FLAGS"][bit].name
-                trimmed_name = name.removeprefix("ESTIMATOR_")
-                ret.append(trimmed_name)
-            except KeyError:
-                ret.append(str(bit))
-        return "|".join(ret)
-
-    def failure_text(self, now, current_value):
-        components = []
-        components.append(("want", self.ekf_flags_string(self.required_flags)))
-
-        missing_bits = self.required_flags & ~current_value
-        if missing_bits:
-            components.append(("missing", self.ekf_flags_string(missing_bits)))
-
-        error_bits = current_value & self.error_bits
-        if error_bits:
-            components.append(("errors", self.ekf_flags_string(error_bits)))
-
-        return " ".join([f"{n}={v}" for (n, v) in components])
-
-    def print_failure_text(self, now, current_value):
-        self.progress(self.failure_text(now, current_value))
-
-
-class WaitAndMaintainArmed(WaitAndMaintain):
-    def get_current_value(self):
-        return self.test_suite.armed()
-
-    def get_target_value(self):
-        return True
-
-    def announce_start_text(self):
-        return "Ensuring vehicle remains armed"
-
-
-class WaitAndMaintainDisarmed(WaitAndMaintain):
-    def get_current_value(self):
-        return self.test_suite.armed()
-
-    def get_target_value(self):
-        return False
-
-    def announce_start_text(self):
-        return "Ensuring vehicle remains disarmed"
-
-
-class WaitAndMaintainServoChannelValue(WaitAndMaintain):
-    def __init__(self, test_suite, channel, value, **kwargs):
-        super(WaitAndMaintainServoChannelValue, self).__init__(test_suite, **kwargs)
-        self.channel = channel
-        self.value = value
-
-    def announce_start_text(self):
-        str_operator = ""
-        if self.comparator == operator.lt:
-            str_operator = "less than "
-        elif self.comparator == operator.gt:
-            str_operator = "more than "
-
-        return f"Waiting for SERVO_OUTPUT_RAW.servo{self.channel}_value value {str_operator}{self.value}"
-
-    def get_target_value(self):
-        return self.value
-
-    def get_current_value(self):
-        m = self.test_suite.assert_receive_message('SERVO_OUTPUT_RAW', timeout=10)
-        channel_field = "servo%u_raw" % self.channel
-        m_value = getattr(m, channel_field, None)
-        if m_value is None:
-            raise ValueError(f"message ({str(m)}) has no field {channel_field}")
-
-        self.last_SERVO_OUTPUT_RAW = m
-        return m_value
-
-
-class WaitAndMaintainAttitude(WaitAndMaintain):
-    def __init__(self, test_suite, desroll=None, despitch=None, **kwargs):
-        super().__init__(test_suite, **kwargs)
-        self.desroll = desroll
-        self.despitch = despitch
-
-        if self.desroll is None and self.despitch is None:
-            raise ValueError("despitch or desroll must be supplied")
-
-    def announce_start_text(self):
-        conditions = []
-        if self.desroll is not None:
-            conditions.append(f"roll={self.desroll}")
-        if self.despitch is not None:
-            conditions.append(f"pitch={self.despitch}")
-
-        return f"Waiting for {' and '.join(conditions)}"
-
-    def get_target_value(self):
-        return (self.desroll, self.despitch)
-
-    def get_current_value(self):
-        m = self.test_suite.assert_receive_message('ATTITUDE', timeout=10)
-        self.last_ATTITUDE = m
-        return (math.degrees(m.roll), math.degrees(m.pitch))
-
-    def validate_value(self, value):
-        (candidate_roll, candidate_pitch) = value
-
-        if self.desroll is not None:
-            roll_error = abs(self.desroll - candidate_roll)
-            if roll_error > self.epsilon:
-                return False
-
-        if self.despitch is not None:
-            pitch_error = abs(self.despitch - candidate_pitch)
-            if pitch_error > self.epsilon:
-                return False
-
-        return True
-
-    def success_text(self):
-        return "Attained attitude"
-
-    def timeoutexception(self):
-        return AutoTestTimeoutException("Failed to attain attitude")
-
-    def progress_text(self, current_value):
-        (achieved_roll, achieved_pitch) = current_value
-        axis_progress = []
-
-        if self.desroll is not None:
-            axis_progress.append(f"r={achieved_roll: >8.3f} des-r={self.desroll}")
-
-        if self.despitch is not None:
-            axis_progress.append(f"p={achieved_pitch: >8.3f} des-p={self.despitch}")
-
-        return " ".join(axis_progress)
+        self.update_read()
 
 
 class MSP_Generic(Telem):
@@ -827,7 +381,11 @@ class MSP_Generic(Telem):
 
     def update_read(self):
         for byte in self.do_read():
-            c = chr(byte)
+            if sys.version_info[0] < 3:
+                c = byte[0]
+                byte = ord(c)
+            else:
+                c = chr(byte)
             # print("Got (0x%02x) (%s) (%s) state=%s" % (byte, chr(byte), str(type(byte)), self.state))
             if self.state == self.STATE_IDLE:
                 # reset state
@@ -991,15 +549,21 @@ class LTM(Telem):
 
     def consume_frame(self):
         b2 = self.buffer[2]
+        if sys.version_info.major < 3:
+            b2 = ord(b2)
         frame_type = b2
         frame_length = self.frame_lengths[frame_type]
         # check frame CRC
         crc = 0
         count = 0
         for c in self.buffer[3:frame_length-1]:
+            if sys.version_info.major < 3:
+                c = ord(c)
             crc ^= c
             count += 1
         buffer_crc = self.buffer[frame_length-1]
+        if sys.version_info.major < 3:
+            buffer_crc = ord(buffer_crc)
         if crc != buffer_crc:
             raise NotAchievedException("Invalid checksum on frame type %s" % str(chr(frame_type)))
 #        self.progress("Received valid %s frame" % str(chr(frame_type)))
@@ -1035,17 +599,24 @@ class LTM(Telem):
                 return self.int32(7)
 
             def gndspeed(self):
-                return self.buffer[11]
+                ret = self.buffer[11]
+                if sys.version_info.major < 3:
+                    ret = ord(ret)
+                return ret
 
             def alt(self):
                 return self.int32(12)
 
             def sats(self):
                 s = self.buffer[16]
+                if sys.version_info.major < 3:
+                    s = ord(s)
                 return (s >> 2)
 
             def fix_type(self):
                 s = self.buffer[16]
+                if sys.version_info.major < 3:
+                    s = ord(s)
                 return s & 0b11
 
         class FrameA(Frame):
@@ -1082,16 +653,22 @@ class LTM(Telem):
             if len(self.buffer) == 0:
                 break
             b0 = self.buffer[0]
+            if sys.version_info.major < 3:
+                b0 = ord(b0)
             if b0 != self.HEADER1:
                 self.bad_chars += 1
                 self.buffer = self.buffer[1:]
                 continue
             b1 = self.buffer[1]
+            if sys.version_info.major < 3:
+                b1 = ord(b1)
             if b1 != self.HEADER2:
                 self.bad_chars += 1
                 self.buffer = self.buffer[1:]
                 continue
             b2 = self.buffer[2]
+            if sys.version_info.major < 3:
+                b2 = ord(b2)
             if b2 not in [self.FRAME_G, self.FRAME_A, self.FRAME_S]:
                 self.bad_chars += 1
                 self.buffer = self.buffer[1:]
@@ -1148,9 +725,13 @@ class DEVO(Telem):
         # check frame checksum
         checksum = 0
         for c in self.buffer[:self.frame_length-1]:
+            if sys.version_info.major < 3:
+                c = ord(c)
             checksum += c
         checksum &= 0xff    # since we receive 8 bit checksum
         buffer_checksum = self.buffer[self.frame_length-1]
+        if sys.version_info.major < 3:
+            buffer_checksum = ord(buffer_checksum)
         if checksum != buffer_checksum:
             raise NotAchievedException("Invalid checksum")
 
@@ -1193,6 +774,8 @@ class DEVO(Telem):
             if len(self.buffer) == 0:
                 break
             b0 = self.buffer[0]
+            if sys.version_info.major < 3:
+                b0 = ord(b0)
             if b0 != self.HEADER:
                 self.bad_chars += 1
                 self.buffer = self.buffer[1:]
@@ -1259,7 +842,10 @@ class FRSkyD(FRSky):
             if len(self.buffer) == 0:
                 break
             consume = 1
-            b = self.buffer[0]
+            if sys.version_info.major >= 3:
+                b = self.buffer[0]
+            else:
+                b = ord(self.buffer[0])
             if self.state == self.state_WANT_START_STOP_D:
                 if b != self.START_STOP_D:
                     # we may come into a stream mid-way, so we can't judge
@@ -1278,9 +864,9 @@ class FRSkyD(FRSky):
                         # try again in a little while
                         consume = 0
                         return
-                    if self.buffer[1] == 0x3E:
+                    if ord(self.buffer[1]) == 0x3E:
                         b = self.START_STOP_D
-                    elif self.buffer[1] == 0x3D:
+                    elif ord(self.buffer[1]) == 0x3D:
                         b = self.BYTESTUFF_D
                     else:
                         raise ValueError("Unknown stuffed byte")
@@ -1569,7 +1155,7 @@ class FRSkySPort(FRSky):
             0x020F: "CURR", # current dA
             0x011F: "VSPD", # vertical speed cm/s
             0x021F: "VFAS", # battery 1 voltage cV
-            # 0x800: "GPS", ## comments as duplicated dictionary key
+            # 0x800: "GPS", ## comments as duplicated dictrionary key
             0x050E: "RPM1",
 
             0x34: "DOWNLINK1_ID",
@@ -1619,14 +1205,20 @@ class FRSkySPort(FRSky):
             self.progress("(0x%x): %u" % (sensor_id, self.sensor_id_poll_counts[sensor_id]))
 
     def read_bytestuffed_byte(self):
-        b = self.buffer[0]
+        if sys.version_info.major >= 3:
+            b = self.buffer[0]
+        else:
+            b = ord(self.buffer[0])
         if b == 0x7D:
             # byte-stuffed
             if len(self.buffer) < 2:
                 self.consume = 0
                 return None
             self.consume = 2
-            b2 = self.buffer[1]
+            if sys.version_info.major >= 3:
+                b2 = self.buffer[1]
+            else:
+                b2 = ord(self.buffer[1])
             if b2 == 0x5E:
                 return self.START_STOP_SPORT
             if b2 == 0x5D:
@@ -1750,8 +1342,8 @@ class FRSkySPort(FRSky):
             if not self.connect():
                 self.progress("Failed to connect")
                 return
-        self.do_sport_read()
         self.check_poll()
+        self.do_sport_read()
 
     def do_sport_read(self):
         self.buffer += self.do_read()
@@ -1762,7 +1354,10 @@ class FRSkySPort(FRSky):
             if len(self.buffer) == 0:
                 break
             self.consume = 1
-            b = self.buffer[0]
+            if sys.version_info.major >= 3:
+                b = self.buffer[0]
+            else:
+                b = ord(self.buffer[0])
 #            self.progress("Have (%s) bytes state=%s b=0x%02x" % (str(len(self.buffer)), str(self.state), b));
             if self.state == self.state_WANT_FRAME_TYPE:
                 if b in [self.SPORT_DATA_FRAME, self.SPORT_DOWNLINK_FRAME]:
@@ -1860,9 +1455,7 @@ class LocationInt(object):
 
 class Test(object):
     '''a test definition - information about a test'''
-    def __init__(self, function, kwargs: dict | None = None, attempts=1, speedup=None):
-        if kwargs is None:
-            kwargs = {}
+    def __init__(self, function, kwargs={}, attempts=1, speedup=None):
         self.name = function.__name__
         self.description = function.__doc__
         if self.description is None:
@@ -1898,17 +1491,7 @@ class Result(object):
         return ret
 
 
-class ValgrindFailedResult(Result):
-    '''a custom Result to allow passing of Vaglrind failures around'''
-    def __init__(self):
-        super(ValgrindFailedResult, self).__init__(None)
-        self.passed = False
-
-    def __str__(self):
-        return "Valgrind error detected"
-
-
-class TestSuite(abc.ABC):
+class TestSuite(ABC):
     """Base abstract class.
     It implements the common function for all vehicle types.
     """
@@ -1923,8 +1506,7 @@ class TestSuite(abc.ABC):
                  params=None,
                  gdbserver=False,
                  lldb=False,
-                 strace=False,
-                 breakpoints: list | None = None,
+                 breakpoints=[],
                  disable_breakpoints=False,
                  viewerip=None,
                  use_map=False,
@@ -1932,7 +1514,7 @@ class TestSuite(abc.ABC):
                  logs_dir=None,
                  force_ahrs_type=None,
                  replay=False,
-                 sup_binaries: list | None = None,
+                 sup_binaries=[],
                  reset_after_every_test=False,
                  force_32bit=False,
                  ubsan=False,
@@ -1940,16 +1522,7 @@ class TestSuite(abc.ABC):
                  num_aux_imus=0,
                  dronecan_tests=False,
                  generate_junit=False,
-                 build_opts: dict | None = None,
-                 enable_fgview=False,
-                 move_logs_on_test_failure: bool = False,
-                 ):
-        if breakpoints is None:
-            breakpoints = []
-        if sup_binaries is None:
-            sup_binaries = []
-        if build_opts is None:
-            build_opts = {}
+                 build_opts={}):
 
         self.start_time = time.time()
 
@@ -1962,7 +1535,6 @@ class TestSuite(abc.ABC):
         self.gdb = gdb
         self.gdb_no_tui = gdb_no_tui
         self.lldb = lldb
-        self.strace = strace
         self.frame = frame
         self.params = params
         self.gdbserver = gdbserver
@@ -1977,7 +1549,6 @@ class TestSuite(abc.ABC):
         self.ubsan = ubsan
         self.ubsan_abort = ubsan_abort
         self.build_opts = build_opts
-        self.move_logs_on_test_failure = move_logs_on_test_failure
         self.num_aux_imus = num_aux_imus
         self.generate_junit = generate_junit
         if generate_junit:
@@ -2017,7 +1588,6 @@ class TestSuite(abc.ABC):
         self.last_heartbeat_time_wc_s = 0
         self.in_drain_mav = False
         self.tlog = None
-        self.enable_fgview = enable_fgview
 
         self.rc_thread = None
         self.rc_thread_should_quit = False
@@ -2030,11 +1600,10 @@ class TestSuite(abc.ABC):
         self.last_sim_time_cached = 0
         self.last_sim_time_cached_wallclock = 0
 
-        # to autotest we do not want to go to the internet for tiles,
+        # to autopilot we do not want to go to the internet for tiles,
         # usually.  Set this to False to gather tiles from internet in
-        # the case there are new tiles required, then add them to the
+        # the cae there are new tiles required, then add them to the
         # repo and set this back to false:
-        # the files will likely be downloaded to ~/.tilecache/SRTM3
         self.terrain_in_offline_mode = True
         self.elevationmodel = mp_elevation.ElevationModel(
             cachedir=util.reltopdir("Tools/autotest/tilecache/srtm"),
@@ -2043,7 +1612,6 @@ class TestSuite(abc.ABC):
         self.terrain_data_messages_sent = 0  # count of messages back
         self.dronecan_tests = dronecan_tests
         self.statustext_id = 1
-        self.message_hooks = []  # functions or MessageHook instances
 
     def __del__(self):
         if self.rc_thread is not None:
@@ -2149,9 +1717,9 @@ class TestSuite(abc.ABC):
     def vehicleinfo_key(self):
         return self.log_name()
 
-    def repeatedly_apply_parameter_filepath(self, filepath):
+    def repeatedly_apply_parameter_file(self, filepath):
         if False:
-            return self.repeatedly_apply_parameter_filepath_mavproxy(filepath)
+            return self.repeatedly_apply_parameter_file_mavproxy(filepath)
         parameters = mavparm.MAVParmDict()
 #        correct_parameters = set()
         if not parameters.load(filepath):
@@ -2161,7 +1729,7 @@ class TestSuite(abc.ABC):
             param_dict[p] = parameters[p]
         self.set_parameters(param_dict)
 
-    def repeatedly_apply_parameter_filepath_mavproxy(self, filepath):
+    def repeatedly_apply_parameter_file_mavproxy(self, filepath):
         '''keep applying a parameter file until no parameters changed'''
         for i in range(0, 3):
             self.mavproxy.send("param load %s\n" % filepath)
@@ -2182,7 +1750,7 @@ class TestSuite(abc.ABC):
         if self.params is None:
             self.params = self.model_defaults_filepath(self.frame)
         for x in self.params:
-            self.repeatedly_apply_parameter_filepath(x)
+            self.repeatedly_apply_parameter_file(x)
 
     def count_lines_in_filepath(self, filepath):
         return len([i for i in open(filepath)])
@@ -2210,7 +1778,16 @@ class TestSuite(abc.ABC):
         count = self.count_expected_fence_lines_in_filepath(filepath)
         mavproxy.send('fence load %s\n' % filepath)
 #        self.mavproxy.expect("Loaded %u (geo-)?fence" % count)
-        self.wait_parameter_value("FENCE_TOTAL", count, timeout=20)
+        tstart = self.get_sim_time_cached()
+        while True:
+            t2 = self.get_sim_time_cached()
+            if t2 - tstart > 10:
+                raise AutoTestTimeoutException("Failed to do load")
+            newcount = self.get_parameter("FENCE_TOTAL")
+            self.progress("fence total: %u want=%u" % (newcount, count))
+            if count == newcount:
+                break
+            self.delay_sim_time(1)
 
     def get_fence_point(self, idx, target_system=1, target_component=1):
         self.mav.mav.fence_fetch_point_send(target_system,
@@ -2281,8 +1858,6 @@ class TestSuite(abc.ABC):
 
     def load_fence(self, filename):
         filepath = os.path.join(testdir, self.current_test_name_directory, filename)
-        if not os.path.exists(filepath):
-            filepath = self.generic_mission_filepath_for_filename(filename)
         self.progress("Loading fence from (%s)" % str(filepath))
         locs = []
         for line in open(filepath, 'rb'):
@@ -2309,17 +1884,11 @@ class TestSuite(abc.ABC):
             locs2.append(copy.copy(locs2[1]))
             return self.roundtrip_fence_using_fencepoint_protocol(locs2)
 
-        self.upload_fences_from_locations([
-            (mavutil.mavlink.MAV_CMD_NAV_FENCE_POLYGON_VERTEX_INCLUSION, locs),
-        ])
-
-    def load_fence_using_mavwp(self, filename):
-        filepath = os.path.join(testdir, self.current_test_name_directory, filename)
-        if not os.path.exists(filepath):
-            filepath = self.generic_mission_filepath_for_filename(filename)
-        self.progress("Loading fence from (%s)" % str(filepath))
-        items = self.mission_item_protocol_items_from_filepath(mavwp.MissionItemProtocol_Fence, filepath)
-        self.check_fence_upload_download(items)
+        self.upload_fences_from_locations(
+            mavutil.mavlink.MAV_CMD_NAV_FENCE_POLYGON_VERTEX_INCLUSION,
+            [
+                locs
+            ])
 
     def send_reboot_command(self):
         self.mav.mav.command_long_send(self.sysid_thismav(),
@@ -2337,7 +1906,7 @@ class TestSuite(abc.ABC):
     def reboot_check_valgrind_log(self):
         valgrind_log = util.valgrind_log_filepath(binary=self.binary,
                                                   model=self.frame)
-        if os.path.isfile(valgrind_log) and (os.path.getsize(valgrind_log) > 0):
+        if os.path.getsize(valgrind_log) > 0:
             backup_valgrind_log = ("%s-%s" % (str(int(time.time())), valgrind_log))
             shutil.move(valgrind_log, backup_valgrind_log)
 
@@ -2433,13 +2002,7 @@ class TestSuite(abc.ABC):
                                        0,
                                        0)
 
-    def reboot_sitl(self,
-                    required_bootcount=None,
-                    force=False,
-                    check_position=True,
-                    mark_context=True,
-                    startup_location_dist_max=1,
-                    ):
+    def reboot_sitl(self, required_bootcount=None, force=False, check_position=True):
         """Reboot SITL instance and wait for it to reconnect."""
         if self.armed() and not force:
             raise NotAchievedException("Reboot attempted while armed")
@@ -2447,13 +2010,7 @@ class TestSuite(abc.ABC):
         self.reboot_sitl_mav(required_bootcount=required_bootcount, force=force)
         self.do_heartbeats(force=True)
         if check_position and self.frame != 'sailboat':  # sailboats drift with wind!
-            self.assert_simstate_location_is_at_startup_location(dist_max=startup_location_dist_max)
-        if mark_context:
-            self.context_get().reboot_sitl_was_done = True
-
-    def assert_armed(self):
-        if not self.armed():
-            raise NotAchievedException("Not armed")
+            self.assert_simstate_location_is_at_startup_location()
 
     def reboot_sitl_mavproxy(self, required_bootcount=None):
         """Reboot SITL instance using MAVProxy and wait for it to reconnect."""
@@ -2597,7 +2154,315 @@ class TestSuite(abc.ABC):
             17 # squawk
         )
 
+    def get_sim_parameter_documentation_get_whitelist(self):
+        # common parameters
+        ret = set([
+            "SIM_ACC1_RND",
+            "SIM_ACC2_RND",
+            "SIM_ACC3_RND",
+            "SIM_ACC4_RND",
+            "SIM_ACC5_RND",
+            "SIM_ACC_FILE_RW",
+            "SIM_ACC_TRIM_X",
+            "SIM_ACC_TRIM_Y",
+            "SIM_ACC_TRIM_Z",
+            "SIM_ADSB_ALT",
+            "SIM_ADSB_COUNT",
+            "SIM_ADSB_RADIUS",
+            "SIM_ADSB_TX",
+            "SIM_ARSPD2_OFS",
+            "SIM_ARSPD2_RND",
+            "SIM_ARSPD_OFS",
+            "SIM_ARSPD_RND",
+            "SIM_BAR2_DELAY",
+            "SIM_BAR2_DISABLE",
+            "SIM_BAR2_DRIFT",
+            "SIM_BAR2_FREEZE",
+            "SIM_BAR2_WCF_BAK",
+            "SIM_BAR2_WCF_DN",
+            "SIM_BAR2_WCF_FWD",
+            "SIM_BAR2_WCF_LFT",
+            "SIM_BAR2_WCF_RGT",
+            "SIM_BAR2_WCF_UP",
+            "SIM_BAR3_DELAY",
+            "SIM_BAR3_DISABLE",
+            "SIM_BAR3_DRIFT",
+            "SIM_BAR3_FREEZE",
+            "SIM_BAR3_WCF_BAK",
+            "SIM_BAR3_WCF_DN",
+            "SIM_BAR3_WCF_FWD",
+            "SIM_BAR3_WCF_LFT",
+            "SIM_BAR3_WCF_RGT",
+            "SIM_BAR3_WCF_UP",
+            "SIM_BARO_COUNT",
+            "SIM_BARO_DELAY",
+            "SIM_BARO_DISABLE",
+            "SIM_BARO_DRIFT",
+            "SIM_BARO_FREEZE",
+            "SIM_BARO_WCF_BAK",
+            "SIM_BARO_WCF_DN",
+            "SIM_BARO_WCF_FWD",
+            "SIM_BARO_WCF_LFT",
+            "SIM_BARO_WCF_RGT",
+            "SIM_BARO_WCF_UP",
+            "SIM_BATT_CAP_AH",
+            "SIM_BAUDLIMIT_EN",
+            "SIM_DRIFT_SPEED",
+            "SIM_DRIFT_TIME",
+            "SIM_EFI_TYPE",
+            "SIM_ENGINE_FAIL",
+            "SIM_ENGINE_MUL",
+            "SIM_ESC_ARM_RPM",
+            "SIM_FTOWESC_ENA",
+            "SIM_FTOWESC_POW",
+            "SIM_GND_BEHAV",
+            "SIM_GYR1_RND",
+            "SIM_GYR2_RND",
+            "SIM_GYR3_RND",
+            "SIM_GYR4_RND",
+            "SIM_GYR5_RND",
+            "SIM_GYR_FAIL_MSK",
+            "SIM_GYR_FILE_RW",
+            "SIM_IE24_ENABLE",
+            "SIM_IE24_ERROR",
+            "SIM_IE24_STATE",
+            "SIM_IMUT1_ACC1_X",
+            "SIM_IMUT1_ACC1_Y",
+            "SIM_IMUT1_ACC1_Z",
+            "SIM_IMUT1_ACC2_X",
+            "SIM_IMUT1_ACC2_Y",
+            "SIM_IMUT1_ACC2_Z",
+            "SIM_IMUT1_ACC3_X",
+            "SIM_IMUT1_ACC3_Y",
+            "SIM_IMUT1_ACC3_Z",
+            "SIM_IMUT1_ENABLE",
+            "SIM_IMUT1_GYR1_X",
+            "SIM_IMUT1_GYR1_Y",
+            "SIM_IMUT1_GYR1_Z",
+            "SIM_IMUT1_GYR2_X",
+            "SIM_IMUT1_GYR2_Y",
+            "SIM_IMUT1_GYR2_Z",
+            "SIM_IMUT1_GYR3_X",
+            "SIM_IMUT1_GYR3_Y",
+            "SIM_IMUT1_GYR3_Z",
+            "SIM_IMUT1_TMAX",
+            "SIM_IMUT1_TMIN",
+            "SIM_IMUT2_ACC1_X",
+            "SIM_IMUT2_ACC1_Y",
+            "SIM_IMUT2_ACC1_Z",
+            "SIM_IMUT2_ACC2_X",
+            "SIM_IMUT2_ACC2_Y",
+            "SIM_IMUT2_ACC2_Z",
+            "SIM_IMUT2_ACC3_X",
+            "SIM_IMUT2_ACC3_Y",
+            "SIM_IMUT2_ACC3_Z",
+            "SIM_IMUT2_ENABLE",
+            "SIM_IMUT2_GYR1_X",
+            "SIM_IMUT2_GYR1_Y",
+            "SIM_IMUT2_GYR1_Z",
+            "SIM_IMUT2_GYR2_X",
+            "SIM_IMUT2_GYR2_Y",
+            "SIM_IMUT2_GYR2_Z",
+            "SIM_IMUT2_GYR3_X",
+            "SIM_IMUT2_GYR3_Y",
+            "SIM_IMUT2_GYR3_Z",
+            "SIM_IMUT2_TMAX",
+            "SIM_IMUT2_TMIN",
+            "SIM_IMUT3_ACC1_X",
+            "SIM_IMUT3_ACC1_Y",
+            "SIM_IMUT3_ACC1_Z",
+            "SIM_IMUT3_ACC2_X",
+            "SIM_IMUT3_ACC2_Y",
+            "SIM_IMUT3_ACC2_Z",
+            "SIM_IMUT3_ACC3_X",
+            "SIM_IMUT3_ACC3_Y",
+            "SIM_IMUT3_ACC3_Z",
+            "SIM_IMUT3_ENABLE",
+            "SIM_IMUT3_GYR1_X",
+            "SIM_IMUT3_GYR1_Y",
+            "SIM_IMUT3_GYR1_Z",
+            "SIM_IMUT3_GYR2_X",
+            "SIM_IMUT3_GYR2_Y",
+            "SIM_IMUT3_GYR2_Z",
+            "SIM_IMUT3_GYR3_X",
+            "SIM_IMUT3_GYR3_Y",
+            "SIM_IMUT3_GYR3_Z",
+            "SIM_IMUT3_TMAX",
+            "SIM_IMUT3_TMIN",
+            "SIM_IMUT4_ACC1_X",
+            "SIM_IMUT4_ACC1_Y",
+            "SIM_IMUT4_ACC1_Z",
+            "SIM_IMUT4_ACC2_X",
+            "SIM_IMUT4_ACC2_Y",
+            "SIM_IMUT4_ACC2_Z",
+            "SIM_IMUT4_ACC3_X",
+            "SIM_IMUT4_ACC3_Y",
+            "SIM_IMUT4_ACC3_Z",
+            "SIM_IMUT4_ENABLE",
+            "SIM_IMUT4_GYR1_X",
+            "SIM_IMUT4_GYR1_Y",
+            "SIM_IMUT4_GYR1_Z",
+            "SIM_IMUT4_GYR2_X",
+            "SIM_IMUT4_GYR2_Y",
+            "SIM_IMUT4_GYR2_Z",
+            "SIM_IMUT4_GYR3_X",
+            "SIM_IMUT4_GYR3_Y",
+            "SIM_IMUT4_GYR3_Z",
+            "SIM_IMUT4_TMAX",
+            "SIM_IMUT4_TMIN",
+            "SIM_IMUT5_ACC1_X",
+            "SIM_IMUT5_ACC1_Y",
+            "SIM_IMUT5_ACC1_Z",
+            "SIM_IMUT5_ACC2_X",
+            "SIM_IMUT5_ACC2_Y",
+            "SIM_IMUT5_ACC2_Z",
+            "SIM_IMUT5_ACC3_X",
+            "SIM_IMUT5_ACC3_Y",
+            "SIM_IMUT5_ACC3_Z",
+            "SIM_IMUT5_ENABLE",
+            "SIM_IMUT5_GYR1_X",
+            "SIM_IMUT5_GYR1_Y",
+            "SIM_IMUT5_GYR1_Z",
+            "SIM_IMUT5_GYR2_X",
+            "SIM_IMUT5_GYR2_Y",
+            "SIM_IMUT5_GYR2_Z",
+            "SIM_IMUT5_GYR3_X",
+            "SIM_IMUT5_GYR3_Y",
+            "SIM_IMUT5_GYR3_Z",
+            "SIM_IMUT5_TMAX",
+            "SIM_IMUT5_TMIN",
+            "SIM_IMUT_END",
+            "SIM_IMUT_FIXED",
+            "SIM_IMUT_START",
+            "SIM_IMUT_TCONST",
+            "SIM_INS_THR_MIN",
+            "SIM_LED_LAYOUT",
+            "SIM_LOOP_DELAY",
+            "SIM_MAG1_SCALING",
+            "SIM_MAG2_DEVID",
+            "SIM_MAG2_DIA_X",
+            "SIM_MAG2_DIA_Y",
+            "SIM_MAG2_DIA_Z",
+            "SIM_MAG2_ODI_X",
+            "SIM_MAG2_ODI_Y",
+            "SIM_MAG2_ODI_Z",
+            "SIM_MAG2_OFS_X",
+            "SIM_MAG2_OFS_Y",
+            "SIM_MAG2_OFS_Z",
+            "SIM_MAG2_ORIENT",
+            "SIM_MAG2_SCALING",
+            "SIM_MAG3_DEVID",
+            "SIM_MAG3_DIA_X",
+            "SIM_MAG3_DIA_Y",
+            "SIM_MAG3_DIA_Z",
+            "SIM_MAG3_ODI_X",
+            "SIM_MAG3_ODI_Y",
+            "SIM_MAG3_ODI_Z",
+            "SIM_MAG3_OFS_X",
+            "SIM_MAG3_OFS_Y",
+            "SIM_MAG3_OFS_Z",
+            "SIM_MAG3_ORIENT",
+            "SIM_MAG3_SCALING",
+            "SIM_MAG4_DEVID",
+            "SIM_MAG5_DEVID",
+            "SIM_MAG6_DEVID",
+            "SIM_MAG7_DEVID",
+            "SIM_MAG8_DEVID",
+            "SIM_MAG_ALY_HGT",
+            "SIM_MAG_ALY_X",
+            "SIM_MAG_ALY_Y",
+            "SIM_MAG_ALY_Z",
+            "SIM_MAG_DELAY",
+            "SIM_MAG1_DIA_X",
+            "SIM_MAG1_DIA_Y",
+            "SIM_MAG1_DIA_Z",
+            "SIM_MAG_MOT_X",
+            "SIM_MAG_MOT_Y",
+            "SIM_MAG_MOT_Z",
+            "SIM_MAG1_ODI_X",
+            "SIM_MAG1_ODI_Y",
+            "SIM_MAG1_ODI_Z",
+            "SIM_MAG1_OFS_X",
+            "SIM_MAG1_OFS_Y",
+            "SIM_MAG1_OFS_Z",
+            "SIM_MAG1_ORIENT",
+            "SIM_MAG_RND",
+            "SIM_ODOM_ENABLE",
+            "SIM_PARA_ENABLE",
+            "SIM_PARA_PIN",
+            "SIM_PIN_MASK",
+            "SIM_PLD_ALT_LMT",
+            "SIM_PLD_DIST_LMT",
+            "SIM_RATE_HZ",
+            "SIM_RC_CHANCOUNT",
+            "SIM_RICH_CTRL",
+            "SIM_RICH_ENABLE",
+            "SIM_SERVO_SPEED",
+            "SIM_SHIP_DSIZE",
+            "SIM_SHIP_ENABLE",
+            "SIM_SHIP_OFS_X",
+            "SIM_SHIP_OFS_Y",
+            "SIM_SHIP_OFS_Z",
+            "SIM_SHIP_PSIZE",
+            "SIM_SHIP_SPEED",
+            "SIM_SHIP_SYSID",
+            "SIM_SHOVE_TIME",
+            "SIM_SHOVE_X",
+            "SIM_SHOVE_Y",
+            "SIM_SHOVE_Z",
+            "SIM_SONAR_GLITCH",
+            "SIM_SONAR_POS_X",
+            "SIM_SONAR_POS_Y",
+            "SIM_SONAR_POS_Z",
+            "SIM_SONAR_RND",
+            "SIM_SONAR_ROT",
+            "SIM_SONAR_SCALE",
+            "SIM_TA_ENABLE",
+            "SIM_TEMP_BFACTOR",
+            "SIM_TEMP_BRD_OFF",
+            "SIM_TEMP_START",
+            "SIM_TEMP_TCONST",
+            "SIM_TERRAIN",
+            "SIM_THML_SCENARI",
+            "SIM_TIDE_DIR",
+            "SIM_TIDE_SPEED",
+            "SIM_TIME_JITTER",
+            "SIM_TWIST_TIME",
+            "SIM_TWIST_X",
+            "SIM_TWIST_Y",
+            "SIM_TWIST_Z",
+            "SIM_VIB_FREQ_X",
+            "SIM_VIB_FREQ_Y",
+            "SIM_VIB_FREQ_Z",
+            "SIM_VIB_MOT_HMNC",
+            "SIM_VIB_MOT_MASK",
+            "SIM_VIB_MOT_MAX",
+            "SIM_VIB_MOT_MULT",
+            "SIM_WAVE_AMP",
+            "SIM_WAVE_DIR",
+            "SIM_WAVE_ENABLE",
+            "SIM_WAVE_LENGTH",
+            "SIM_WAVE_SPEED",
+            "SIM_WIND_DIR_Z",
+            "SIM_WIND_T",
+        ])
+
+        vinfo_key = self.vehicleinfo_key()
+        if vinfo_key == "Rover":
+            ret.update([
+            ])
+        if vinfo_key == "ArduSub":
+            ret.update([
+                "SIM_BUOYANCY",
+            ])
+
+        return ret
+
     def test_parameter_documentation_get_all_parameters(self):
+        # this is a set of SIM_parameters which we know aren't currently
+        # documented - but they really should be.  We use this whitelist
+        # to ensure any new SIM_ parameters added are documented
+        sim_parameters_missing_documentation = self.get_sim_parameter_documentation_get_whitelist()
 
         xml_filepath = os.path.join(self.buildlogs_dirpath(), "apm.pdef.xml")
         param_parse_filepath = os.path.join(self.rootdir(), 'Tools', 'autotest', 'param_metadata', 'param_parse.py')
@@ -2630,11 +2495,20 @@ class TestSuite(abc.ABC):
 
         fail = False
         for param in parameters.keys():
+            if param.startswith("SIM_"):
+                if param in sim_parameters_missing_documentation:
+                    if param in htree:
+                        self.progress("%s is in both XML and whitelist; remove it from the whitelist" % param)
+                        fail = True
+                    # hopefully these get documented sometime....
+                    continue
             if param not in htree:
                 self.progress("%s not in XML" % param)
                 fail = True
         if fail:
             raise NotAchievedException("Downloaded parameters missing in XML")
+
+        self.progress("There are %u SIM_ parameters left to document" % len(sim_parameters_missing_documentation))
 
         # FIXME: this should be doable if we filter out e.g BRD_* and CAN_*?
 #        self.progress("Checking no extra parameters present in XML")
@@ -2810,7 +2684,7 @@ class TestSuite(abc.ABC):
                         continue
                     if "#if AC_PRECLAND_ENABLED" in line:
                         continue
-                    if "#if AP_PLANE_OFFBOARD_GUIDED_SLEW_ENABLED" in line:
+                    if "#if OFFBOARD_GUIDED == ENABLED" in line:
                         continue
                     if "#end" in line:
                         continue
@@ -2853,7 +2727,7 @@ class TestSuite(abc.ABC):
             print("message_info: %s" % str(message_info))
             for define in defines:
                 message_info = re.sub(define, defines[define], message_info)
-            m = re.match(r'\s*LOG_\w+\s*,\s*(?:sizeof|RLOG_SIZE)\([^)]+\)\s*,\s*"(\w+)"\s*,\s*"(\w+)"\s*,\s*"([\w,]+)"\s*,\s*"([^"]+)"\s*,\s*"([^"]+)"\s*(,\s*(true|false))?\s*$', message_info)  # noqa
+            m = re.match(r'\s*LOG_\w+\s*,\s*sizeof\([^)]+\)\s*,\s*"(\w+)"\s*,\s*"(\w+)"\s*,\s*"([\w,]+)"\s*,\s*"([^"]+)"\s*,\s*"([^"]+)"\s*(,\s*(true|false))?\s*$', message_info)  # noqa
             if m is None:
                 print("NO MATCH")
                 continue
@@ -2943,56 +2817,6 @@ class TestSuite(abc.ABC):
 
         return ids
 
-    def LoggerDocumentation_whitelist(self):
-        '''returns a set of messages which we do not want to see
-        documentation for'''
-
-        ret = set()
-
-        # messages not expected to be on particular vehicles.  Nothing
-        # needs fixing below this point, unless you can come up with a
-        # better way to avoid this list!
-
-        # We extract all message that need to be documented from the
-        # code, but we don't pay attention to which vehicles will use
-        # those messages.  We *do* care about the documented messages
-        # for a vehicle as we follow the tree created by the
-        # documentation (eg. @Path:
-        # ../libraries/AP_LandingGear/AP_LandingGear.cpp).  The lists
-        # here have been created to fix this discrepancy.
-        vinfo_key = self.vehicleinfo_key()
-        if vinfo_key != 'ArduPlane' and vinfo_key != 'ArduCopter' and vinfo_key != 'Helicopter':
-            ret.update([
-                "ATUN",  # Plane and Copter have ATUN messages
-            ])
-        if vinfo_key != 'ArduPlane':
-            ret.update([
-                "TECS",  # only Plane has TECS
-                "TEC2",  # only Plane has TECS
-                "TEC3",  # only Plane has TECS
-                "TEC4",  # only Plane has TECS
-                "SOAR",  # only Planes can truly soar
-                "SORC",  # soaring is pure magic
-                "QBRK",  # quadplane
-                "FWDT",  # quadplane
-                "VAR",   # variometer only applicable on Plane
-            ])
-        if vinfo_key != 'ArduCopter' and vinfo_key != "Helicopter":
-            ret.update([
-                "ARHS",    # autorotation
-                "AROT",    # autorotation
-                "ARSC",    # autorotation
-                "ATDH",    # heli autotune
-                "ATNH",    # heli autotune
-                "ATSH",    # heli autotune
-                "GMB1",    # sologimbal
-                "GMB2",    # sologimbal
-                "SURF",    # surface-tracking
-            ])
-        # end not-expected-to-be-fixed block
-
-        return ret
-
     def LoggerDocumentation(self):
         '''Test Onboard Logging Generation'''
         xml_filepath = os.path.join(self.buildlogs_dirpath(), "LogMessages.xml")
@@ -3033,7 +2857,12 @@ class TestSuite(abc.ABC):
         objectify.enable_recursive_str()
         tree = objectify.fromstring(xml)
 
-        whitelist = self.LoggerDocumentation_whitelist()
+        # we allow for no docs for replay messages, as these are not for end-users. They are
+        # effectively binary blobs for replay
+        REPLAY_MSGS = ['RFRH', 'RFRF', 'REV2', 'RSO2', 'RWA2', 'REV3', 'RSO3', 'RWA3', 'RMGI',
+                       'REY3', 'RFRN', 'RISH', 'RISI', 'RISJ', 'RBRH', 'RBRI', 'RRNH', 'RRNI',
+                       'RGPH', 'RGPI', 'RGPJ', 'RASH', 'RASI', 'RBCH', 'RBCI', 'RVOH', 'RMGH',
+                       'ROFH', 'REPH', 'REVH', 'RWOH', 'RBOH', 'RSLL']
 
         docco_ids = {}
         for thing in tree.logformat:
@@ -3043,7 +2872,7 @@ class TestSuite(abc.ABC):
                 "labels": [],
             }
             if getattr(thing.fields, 'field', None) is None:
-                if name in whitelist:
+                if name in REPLAY_MSGS:
                     continue
                 raise NotAchievedException("no doc fields for %s" % name)
             for field in thing.fields.field:
@@ -3056,15 +2885,10 @@ class TestSuite(abc.ABC):
         # self.progress("Code ids: (%s)" % str(sorted(code_ids.keys())))
         # self.progress("Docco ids: (%s)" % str(sorted(docco_ids.keys())))
 
-        undocumented = set()
-        overdocumented = set()
         for name in sorted(code_ids.keys()):
             if name not in docco_ids:
-                if name not in whitelist:
-                    undocumented.add(name)
+                self.progress("Undocumented message: %s" % str(name))
                 continue
-            if name in whitelist:
-                overdocumented.add(name)
             seen_labels = {}
             for label in code_ids[name]["labels"].split(","):
                 if label in seen_labels:
@@ -3072,31 +2896,11 @@ class TestSuite(abc.ABC):
                                                (name, label))
                 seen_labels[label] = True
                 if label not in docco_ids[name]["labels"]:
-                    msg = ("%s.%s not in documented fields (have (%s))" %
-                           (name, label, ",".join(docco_ids[name]["labels"])))
-                    if name in whitelist:
-                        self.progress(msg)
-                        # a lot of our Replay messages have names but
-                        # nothing more
-                        try:
-                            overdocumented.remove(name)
-                        except KeyError:
-                            pass
-                        continue
-                    raise NotAchievedException(msg)
-
-        if len(undocumented):
-            for name in sorted(undocumented):
-                self.progress(f"Undocumented message: {name}")
-            raise NotAchievedException("Undocumented messages found")
-        if len(overdocumented):
-            for name in sorted(overdocumented):
-                self.progress(f"Message documented when it shouldn't be: {name}")
-            raise NotAchievedException("Overdocumented messages found")
-
+                    raise NotAchievedException("%s.%s not in documented fields (have (%s))" %
+                                               (name, label, ",".join(docco_ids[name]["labels"])))
         missing = []
         for name in sorted(docco_ids):
-            if name not in code_ids and name not in whitelist:
+            if name not in code_ids and name not in REPLAY_MSGS:
                 missing.append(name)
                 continue
             for label in docco_ids[name]["labels"]:
@@ -3104,7 +2908,7 @@ class TestSuite(abc.ABC):
                     # "name" was found in the XML, so was found in an
                     # @LoggerMessage markup line, but was *NOT* found
                     # in our bodgy parsing of the C++ code (in a
-                    # Log_Write call or in the static structures)
+                    # Log_Write call or in the static structures
                     raise NotAchievedException("documented field %s.%s not found in code" %
                                                (name, label))
         if len(missing) > 0:
@@ -3151,8 +2955,9 @@ class TestSuite(abc.ABC):
             set_streamrate_callback()
         else:
             self.set_streamrate(self.sitl_streamrate())
-
-        self.assert_receive_message('RC_CHANNELS', timeout=15)
+        m = self.mav.recv_match(type='RC_CHANNELS', blocking=True, timeout=15)
+        if m is None:
+            raise NotAchievedException("No RC_CHANNELS message after restarting SITL")
 
         # stash our arguments in case we need to preserve them in
         # reboot_sitl with Valgrind active:
@@ -3164,9 +2969,6 @@ class TestSuite(abc.ABC):
     def default_parameter_list(self):
         ret = {
             'LOG_DISARMED': 1,
-            # also lower logging rate to reduce log sizes
-            'LOG_DARM_RATEMAX': 5,
-            'LOG_FILE_RATEMAX': 10,
         }
         if self.force_ahrs_type is not None:
             if self.force_ahrs_type == 2:
@@ -3204,16 +3006,7 @@ class TestSuite(abc.ABC):
         '''temporarily stop the SITL process from running.  Note that
         simulation time will not move forward!'''
         # self.progress("Pausing SITL")
-        if sys.platform == 'cygwin':
-            # Maintain original behaviour under cygwin as SIGTSTP has not been tested
-            self.sitl.kill(signal.SIGSTOP)
-
-        else:
-            # SIGTSTP can be ignored by GDB allowing easier debugging rather than having GDB break at every pause
-            # EG add:
-            # handle SIGTSTP nostop noprint pass
-            # handle SIGCONT nostop noprint pass
-            self.sitl.kill(signal.SIGTSTP)
+        self.sitl.kill(signal.SIGSTOP)
 
     def unpause_SITL(self):
         # self.progress("Unpausing SITL")
@@ -3224,6 +3017,26 @@ class TestSuite(abc.ABC):
         self.expect_list_remove(self.sitl)
         util.pexpect_close(self.sitl)
         self.sitl = None
+
+    def close(self):
+        """Tidy up after running all tests."""
+
+        if self.mav is not None:
+            self.mav.close()
+            self.mav = None
+        self.stop_SITL()
+
+        valgrind_log = util.valgrind_log_filepath(binary=self.binary,
+                                                  model=self.frame)
+        files = glob.glob("*" + valgrind_log)
+        for valgrind_log in files:
+            os.chmod(valgrind_log, 0o644)
+            if os.path.getsize(valgrind_log) > 0:
+                target = self.buildlogs_path("%s-%s" % (
+                    self.log_name(),
+                    os.path.basename(valgrind_log)))
+                self.progress("Valgrind log: moving %s to %s" % (valgrind_log, target))
+                shutil.move(valgrind_log, target)
 
     def start_test(self, description):
         self.progress("##################################################################################")
@@ -3239,7 +3052,7 @@ class TestSuite(abc.ABC):
             os.link(self.logfile, self.buildlog)
         except OSError as error:
             self.progress("OSError [%d]: %s" % (error.errno, error.strerror))
-            self.progress("Problem: Failed to create link: %s => %s, "
+            self.progress("WARN: Failed to create link: %s => %s, "
                           "will copy tlog manually to target location" %
                           (self.logfile, self.buildlog))
             self.copy_tlog = True
@@ -3315,99 +3128,6 @@ class TestSuite(abc.ABC):
             return
         self.drain_all_pexpects()
 
-    class MessageHook():
-        '''base class for objects that watch the message stream and check for
-        validity of fields'''
-        def __init__(self, suite):
-            self.suite = suite
-
-        def process(self):
-            pass
-
-        def progress_prefix(self):
-            return ""
-
-        def progress(self, string):
-            string = self.progress_prefix() + string
-            self.suite.progress(string)
-
-        def hook_removed(self):
-            pass
-
-    class FailFastStatusText(MessageHook):
-        '''watches STATUSTEXT message; any message matching passed-in
-        patterns causes a NotAchievedException to be thrown'''
-        def __init__(self, suite, texts, regex: bool = False):
-            super(TestSuite.FailFastStatusText, self).__init__(suite)
-            if isinstance(texts, str):
-                texts = [texts]
-            self.texts = texts
-            self.regex = regex
-
-        def progress_prefix(self):
-            return "FFST: "
-
-        def process(self, mav, m):
-            if m.get_type() != 'STATUSTEXT':
-                return
-
-            for text in self.texts:
-                if self.regex:
-                    found = re.match(text, m.text)
-                else:
-                    found = text.lower() in m.text.lower()
-                if found:
-                    raise NotAchievedException(f"Fail-fast text found: {m.text}")
-
-    class ValidateIntPositionAgainstSimState(MessageHook):
-        '''monitors a message containing a position containing lat/lng in 1e7,
-        makes sure it stays close to SIMSTATE'''
-        def __init__(self, suite, other_int_message_name, max_allowed_divergence=150):
-            super(TestSuite.ValidateIntPositionAgainstSimState, self).__init__(suite)
-            self.other_int_message_name = other_int_message_name
-            self.max_allowed_divergence = max_allowed_divergence
-            self.max_divergence = 0
-            self.gpi = None
-            self.simstate = None
-            self.last_print = 0
-            self.min_print_interval = 1  # seconds
-
-        def progress_prefix(self):
-            return "VIPASS: "
-
-        def process(self, mav, m):
-            if m.get_type() == self.other_int_message_name:
-                self.gpi = m
-            elif m.get_type() == 'SIMSTATE':
-                self.simstate = m
-            if self.gpi is None:
-                return
-            if self.simstate is None:
-                return
-
-            divergence = self.suite.get_distance_int(self.gpi, self.simstate)
-            if (time.time() - self.last_print > self.min_print_interval or
-                    divergence > self.max_divergence):
-                self.progress(f"distance(SIMSTATE,{self.other_int_message_name})={divergence:.5f}m")
-                self.last_print = time.time()
-            if divergence > self.max_divergence:
-                self.max_divergence = divergence
-            if divergence > self.max_allowed_divergence:
-                raise NotAchievedException(
-                    "%s diverged from simstate by %fm (max=%fm" %
-                    (self.other_int_message_name, divergence, self.max_allowed_divergence,))
-
-        def hook_removed(self):
-            self.progress(f"Maximum divergence was {self.max_divergence}m (max={self.max_allowed_divergence}m)")
-
-    class ValidateGlobalPositionIntAgainstSimState(ValidateIntPositionAgainstSimState):
-        def __init__(self, suite, **kwargs):
-            super(TestSuite.ValidateGlobalPositionIntAgainstSimState, self).__init__(suite, 'GLOBAL_POSITION_INT', **kwargs)
-
-    class ValidateAHRS3AgainstSimState(ValidateIntPositionAgainstSimState):
-        def __init__(self, suite, **kwargs):
-            super(TestSuite.ValidateAHRS3AgainstSimState, self).__init__(suite, 'AHRS3', **kwargs)
-
     def message_hook(self, mav, msg):
         """Called as each mavlink msg is received."""
 #        print("msg: %s" % str(msg))
@@ -3418,13 +3138,6 @@ class TestSuite(abc.ABC):
 
         self.idle_hook(mav)
         self.do_heartbeats()
-
-        for h in self.message_hooks:
-            if isinstance(h, TestSuite.MessageHook):
-                h.process(mav, msg)
-                continue
-            # assume it's a function
-            h(mav, msg)
 
     def send_message_hook(self, msg, x):
         self.write_msg_to_tlog(msg)
@@ -3591,16 +3304,6 @@ class TestSuite(abc.ABC):
             if bytes1[i] != bytes2[i]:
                 raise NotAchievedException("differ at offset %u" % i)
 
-    def assert_home_position_not_set(self):
-        try:
-            self.poll_home_position()
-        except NotAchievedException:
-            return
-
-        # if home.lng != 0: etc
-
-        raise NotAchievedException("Home is set when it shouldn't be")
-
     def HIGH_LATENCY2(self):
         '''test sending of HIGH_LATENCY2'''
 
@@ -3615,12 +3318,14 @@ class TestSuite(abc.ABC):
         self.wait_sensor_state(mavutil.mavlink.MAV_SYS_STATUS_SENSOR_GPS, True, True, True, verbose=True, timeout=30)
 
         # should not be getting HIGH_LATENCY2 by default
-        m = self.assert_not_receive_message('HIGH_LATENCY2', timeout=2)
+        m = self.mav.recv_match(type='HIGH_LATENCY2', blocking=True, timeout=2)
+        if m is not None:
+            raise NotAchievedException("Shouldn't be getting HIGH_LATENCY2 by default")
         m = self.poll_message("HIGH_LATENCY2")
         if (m.failure_flags & mavutil.mavlink.HL_FAILURE_FLAG_GPS) != 0:
             raise NotAchievedException("Expected GPS to be OK")
         self.assert_sensor_state(mavutil.mavlink.MAV_SYS_STATUS_SENSOR_GPS, True, True, True)
-        self.set_parameter("SIM_GPS1_TYPE", 0)
+        self.set_parameter("SIM_GPS_TYPE", 0)
         self.delay_sim_time(10)
         self.assert_sensor_state(mavutil.mavlink.MAV_SYS_STATUS_SENSOR_GPS, False, False, False)
         m = self.poll_message("HIGH_LATENCY2")
@@ -3629,7 +3334,7 @@ class TestSuite(abc.ABC):
             raise NotAchievedException("Expected GPS to be failed")
 
         self.start_subtest("HIGH_LATENCY2 location")
-        self.set_parameter("SIM_GPS1_TYPE", 1)
+        self.set_parameter("SIM_GPS_TYPE", 1)
         self.delay_sim_time(10)
         m = self.poll_message("HIGH_LATENCY2")
         self.progress(self.dump_message_verbose(m))
@@ -3646,35 +3351,6 @@ class TestSuite(abc.ABC):
         if m.temperature_air == -128: # High_Latency2 defaults to INT8_MIN for no temperature available
             raise NotAchievedException("Air Temperature not received from HIGH_LATENCY2")
         self.HIGH_LATENCY2_links()
-
-    def context_set_send_debug_trap_on_exceptions(self, value=True):
-        '''send a debug trap to ArduPilot if an ErrorException is raised.'''
-
-        # this is a diagnostic tool, only expected to be used for
-        # debugging, never for committed code
-
-        def trace_calls(frame, event, arg):
-            if event == 'exception':
-                exc_type, exc_value, tb = arg
-                if issubclass(exc_type, ErrorException):
-                    print(f"[Tracer] Exception raised: {exc_type}")
-                    self.send_debug_trap()
-            return trace_calls
-
-        context = self.context_get()
-
-        if value:
-            if sys.gettrace() is not None:
-                raise ValueError("Can't trace, something else already is")
-            sys.settrace(trace_calls)
-            context.raising_debug_trap_on_exceptions = True
-            return
-
-        if not sys.gettrace():
-            raise ValueError("Expected to see something tracing")
-
-        context.raising_debug_trap_on_exceptions = False
-        sys.settrace(None)
 
     def context_set_message_rate_hz(self, id, rate_hz, run_cmd=None):
         if run_cmd is None:
@@ -3799,7 +3475,7 @@ class TestSuite(abc.ABC):
                     raise NotAchievedException("Sequence not increasing")
                 if m.num_logs != num_logs:
                     raise NotAchievedException("Number of logs changed")
-                if m.time_utc < 1000 and m.id != m.num_logs:
+                if m.time_utc < 1000:
                     raise NotAchievedException("Bad timestamp")
                 if m.id != m.last_log_num:
                     if m.size == 0:
@@ -3815,8 +3491,6 @@ class TestSuite(abc.ABC):
                                 timeout=2)
         if m is not None:
             raise NotAchievedException("Received extra LOG_ENTRY?!")
-        # should be: m = self.assert_not_receive_message('LOG_ENTRY', timeout=2)
-
         return logs
 
     def TestLogDownloadWrap(self):
@@ -4102,55 +3776,6 @@ class TestSuite(abc.ABC):
         #     raise NotAchievedException("Size delta: actual=%u vs downloaded=%u" %
         #                                (len(actual_bytes), len(backwards_data_downloaded)))
 
-    def download_log(self, log_id, timeout=360):
-        tstart = self.get_sim_time()
-        data_downloaded = []
-        bytes_read = 0
-        last_print = 0
-        while True:
-            if self.get_sim_time_cached() - tstart > timeout:
-                raise NotAchievedException("Did not download log in good time")
-            self.mav.mav.log_request_data_send(
-                self.sysid_thismav(),
-                1, # target component
-                log_id,
-                bytes_read,
-                90
-            )
-            m = self.assert_receive_message('LOG_DATA', timeout=2)
-            if m.ofs != bytes_read:
-                raise NotAchievedException(f"Unexpected offset {bytes_read=} {self.dump_message_verbose(m)}")
-            if m.id != log_id:
-                raise NotAchievedException(f"Unexpected id {log_id=} {self.dump_message_verbose(m)}")
-            data_downloaded.extend(m.data[0:m.count])
-            bytes_read += m.count
-            if m.count < 90:  # FIXME: constant
-                break
-            # self.progress("Read %u bytes at offset %u" % (m.count, m.ofs))
-            if time.time() - last_print > 10:
-                last_print = time.time()
-                self.progress(f"{bytes_read=}")
-        return data_downloaded
-
-    def TestLogDownloadLogRestart(self):
-        '''test logging restarts after log download'''
-#        self.delay_sim_time(30)
-        self.set_parameters({
-            "LOG_FILE_RATEMAX": 1,
-        })
-        self.reboot_sitl()
-        number = self.current_onboard_log_number()
-        content = self.download_log(number)
-        print(f"Content is of length {len(content)}")
-        # current_log_filepath = self.current_onboard_log_filepath()
-        self.delay_sim_time(5)
-        new_number = self.current_onboard_log_number()
-        if number == new_number:
-            raise NotAchievedException("Did not start logging again")
-        new_content = self.download_log(new_number)
-        if len(new_content) == 0:
-            raise NotAchievedException(f"Unexpected length {len(new_content)=}")
-
     #################################################
     # SIM UTILITIES
     #################################################
@@ -4189,7 +3814,7 @@ class TestSuite(abc.ABC):
 
     def sim_location(self):
         """Return current simulator location."""
-        m = self.assert_receive_message('SIMSTATE')
+        m = self.mav.recv_match(type='SIMSTATE', blocking=True)
         return mavutil.location(m.lat*1.0e-7,
                                 m.lng*1.0e-7,
                                 0,
@@ -4197,7 +3822,7 @@ class TestSuite(abc.ABC):
 
     def sim_location_int(self):
         """Return current simulator location."""
-        m = self.assert_receive_message('SIMSTATE')
+        m = self.mav.recv_match(type='SIMSTATE', blocking=True)
         return mavutil.location(m.lat,
                                 m.lng,
                                 0,
@@ -4220,14 +3845,6 @@ class TestSuite(abc.ABC):
             count += 1
 
     def create_simple_relhome_mission(self, items_in, target_system=1, target_component=1):
-        return self.create_simple_relloc_mission(
-            self.home_position_as_mav_location(),
-            items_in,
-            target_system=target_system,
-            target_component=target_component,
-        )
-
-    def create_simple_relloc_mission(self, loc, items_in, target_system=1, target_component=1):
         '''takes a list of (type, n, e, alt) items.  Creates a mission in
         absolute frame using alt as relative-to-home and n and e as
         offsets in metres from home'''
@@ -4244,24 +3861,17 @@ class TestSuite(abc.ABC):
                 seq += 1
                 ret.append(item)
                 continue
-            opts = {}
-            try:
-                (t, n, e, alt, opts) = item
-            except ValueError:
-                (t, n, e, alt) = item
+            (t, n, e, alt) = item
             lat = 0
             lng = 0
             if n != 0 or e != 0:
-                relloc = self.offset_location_ne(loc, n, e)
-                lat = relloc.lat
-                lng = relloc.lng
+                loc = self.home_relative_loc_ne(n, e)
+                lat = loc.lat
+                lng = loc.lng
             frame = mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT
             if not self.ardupilot_stores_frame_for_cmd(t):
                 frame = mavutil.mavlink.MAV_FRAME_GLOBAL
-            if opts.get('frame', None) is not None:
-                frame = opts.get('frame')
-            p1 = opts.get('p1', 0)  # should we pass `None` instead?
-            ret.append(self.create_MISSION_ITEM_INT(t, seq=seq, frame=frame, p1=p1, x=int(lat*1e7), y=int(lng*1e7), z=alt))
+            ret.append(self.create_MISSION_ITEM_INT(t, seq=seq, frame=frame, x=int(lat*1e7), y=int(lng*1e7), z=alt))
             seq += 1
 
         return ret
@@ -4272,41 +3882,6 @@ class TestSuite(abc.ABC):
             target_system=target_system,
             target_component=target_component)
         self.check_mission_upload_download(mission)
-
-    def upload_simple_relloc_mission(self, loc, items, target_system=1, target_component=1):
-        mission = self.create_simple_relloc_mission(
-            loc,
-            items,
-            target_system=target_system,
-            target_component=target_component)
-        self.check_mission_upload_download(mission)
-
-    def start_flying_simple_relhome_mission(self, items):
-        '''uploads items, changes mode to auto, waits ready to arm and arms
-        vehicle.  If the first item it a takeoff you can expect the
-        vehicle to fly after this method returns.  On Copter AUTO_OPTIONS
-        should be 3.
-        '''
-
-        self.upload_simple_relhome_mission(items)
-        self.set_current_waypoint(0, check_afterwards=False)
-
-        self.change_mode('AUTO')
-        self.wait_ready_to_arm()
-
-        self.arm_vehicle()
-        # copter gets stuck in auto; if you run a mission to
-        # completion then the mission state machine ends up in a
-        # "done" state and you can't restart by just setting an
-        # earlier waypoint:
-        self.send_cmd(mavutil.mavlink.MAV_CMD_MISSION_START)
-
-    def fly_simple_relhome_mission(self, items):
-        '''uploads items, changes mode to auto, waits ready to arm and arms
-        vehicle.  Then waits for the vehicle to disarm.
-        '''
-        self.start_flying_simple_relhome_mission(items)
-        self.wait_disarmed()
 
     def get_mission_count(self):
         return self.get_parameter("MIS_TOTAL")
@@ -4342,7 +3917,7 @@ class TestSuite(abc.ABC):
         self.assert_mission_count(0)
 
     def log_list(self):
-        '''return a list of log files present in POSIX-style logging dir'''
+        '''return a list of log files present in POSIX-style loging dir'''
         ret = sorted(glob.glob("logs/00*.BIN"))
         self.progress("log list: %s" % str(ret))
         return ret
@@ -4396,41 +3971,19 @@ class TestSuite(abc.ABC):
 
     def message_has_field_values(self, m, fieldvalues, verbose=True, epsilon=None):
         for (fieldname, value) in fieldvalues.items():
-            if "[" in fieldname: # fieldname == "arrayname[index]"
-                assert fieldname[-1] == "]", fieldname
-                arrayname, index = fieldname.split("[", 1)
-                index = int(index[:-1])
-                got = getattr(m, arrayname)[index]
-            else:
-                got = getattr(m, fieldname)
+            got = getattr(m, fieldname)
 
             value_string = value
             got_string = got
             enum_name = m.fieldenums_by_name.get(fieldname, None)
             if enum_name is not None:
                 enum = mavutil.mavlink.enums[enum_name]
-                if getattr(enum, "bitmask", None):
-                    value_strings = []
-                    value_copy = value
-                    shift_value = 1
-                    while value_copy != 0:
-                        if value_copy & 0x1:
-                            value_strings.append(enum[shift_value].name)
-                        else:
-                            value_strings.append("!" + enum[shift_value].name)
-                        shift_value += 1
-                        value_copy = value_copy >> 1
-                    value_string = f"{value_string} {'|'.join(value_strings)}"
-                elif enum_name != 'AIRSPEED_SENSOR_FLAGS':
-                    # once the ".bitmask" attribute on enumerations
-                    # becomes uniquitous the check the
-                    # AIRSPEED_SENSOR_FLAGS can be removed.
-                    if value not in enum:
-                        raise ValueError(f"Expected value {value} not in enum {enum}")
-                    if got not in enum:
-                        raise ValueError(f"Received value {got} not in enum {enum}")
-                    value_string = f"{value} ({enum[value].name})"
-                    got_string = f"{got} ({enum[got].name})"
+                if value not in enum:
+                    raise ValueError("Expected value %s not in enum %s" % (value, enum_name))
+                if got not in enum:
+                    raise ValueError("Received value %s not in enum %s" % (value, enum_name))
+                value_string = "%s (%s)" % (value, enum[value].name)
+                got_string = "%s (%s)" % (got, enum[got].name)
 
             if not self.message_has_field_values_field_values_equal(
                     fieldname, value, got, epsilon=epsilon
@@ -4493,7 +4046,6 @@ class TestSuite(abc.ABC):
 
         tstart = self.get_sim_time_cached()
         pass_start = None
-        last_debug = 0
         while True:
             now = self.get_sim_time_cached()
             if now - tstart > timeout:
@@ -4509,14 +4061,8 @@ class TestSuite(abc.ABC):
                     if pass_start is None:
                         pass_start = now
                         continue
-                    delta = now - pass_start
-                    if now - last_debug >= 1:
-                        last_debug = now
-                        self.progress(f"Good field values ({delta:.2f}s/{minimum_duration}s)")
-                    if delta < minimum_duration:
+                    if now - pass_start < minimum_duration:
                         continue
-                else:
-                    self.progress("Reached field values")
                 return m
             pass_start = None
 
@@ -4694,63 +4240,6 @@ class TestSuite(abc.ABC):
         self.onboard_logging_log_disarmed()
         self.onboard_logging_not_log_disarmed()
 
-    def LoggingFormatSanityChecks(self, path):
-        dfreader = self.dfreader_for_path(path)
-        first_message = dfreader.recv_match()
-        if first_message.get_type() != 'FMT':
-            raise NotAchievedException("Expected first message to be a FMT message")
-        if first_message.Name != 'FMT':
-            raise NotAchievedException("Expected first message to be the FMT FMT message")
-
-        self.progress("Ensuring DCM format is received")  # it's a WriteStreaming message...
-        while True:
-            m = dfreader.recv_match(type='FMT')
-            if m is None:
-                raise NotAchievedException("Did not find DCM format")
-            if m.Name != 'DCM':
-                continue
-            self.progress("Found DCM format")
-            break
-
-        self.progress("No message should appear before its format")
-        dfreader.rewind()
-        seen_formats = set()
-        while True:
-            m = dfreader.recv_match()
-            if m is None:
-                break
-            m_type = m.get_type()
-            if m_type == 'FMT':
-                seen_formats.add(m.Name)
-                continue
-            if m_type not in seen_formats:
-                raise ValueError(f"{m_type} seen before its format")
-        #  print(f"{m_type} OK")
-
-    def LoggingFormat(self):
-        '''ensure formats are emitted appropriately'''
-
-        self.context_push()
-        self.set_parameter('LOG_FILE_DSRMROT', 1)
-        self.wait_ready_to_arm()
-        for i in range(3):
-            self.arm_vehicle()
-            self.delay_sim_time(5)
-            path = self.current_onboard_log_filepath()
-            self.disarm_vehicle()
-            self.LoggingFormatSanityChecks(path)
-        self.context_pop()
-
-        self.context_push()
-        for i in range(3):
-            self.set_parameter("LOG_DISARMED", 1)
-            self.reboot_sitl()
-            self.delay_sim_time(5)
-            path = self.current_onboard_log_filepath()
-            self.set_parameter("LOG_DISARMED", 0)
-            self.LoggingFormatSanityChecks(path)
-        self.context_pop()
-
     def TestLogDownloadMAVProxy(self, upload_logs=False):
         """Download latest log."""
         filename = "MAVProxy-downloaded-log.BIN"
@@ -4772,7 +4261,7 @@ class TestSuite(abc.ABC):
         self.context_push()
         self.set_parameters({
             "NET_ENABLE": 1,
-            "LOG_DISARMED": 0,
+            "LOG_DISARMED": 1,
             "LOG_DARM_RATEMAX": 1, # make small logs
             # UDP client
             "NET_P1_TYPE": 1,
@@ -4808,17 +4297,6 @@ class TestSuite(abc.ABC):
             "NET_P4_IP3": 0,
             })
         self.reboot_sitl()
-
-        # ensure the latest log file is very small:
-        self.context_push()
-        self.set_parameter('LOG_DISARMED', 1)
-        self.delay_sim_time(15)
-        self.progress(f"Current onboard log filepath {self.current_onboard_log_filepath()}")
-        self.context_pop()
-
-        # ensure that the autopilot has a timestamp on that file by
-        # now, or MAVProxy does not see it as the latest log:
-        self.wait_gps_fix_type_gte(3)
 
         self.set_parameter('SIM_SPEEDUP', 1)
 
@@ -4944,14 +4422,14 @@ class TestSuite(abc.ABC):
         return wploader.count()
 
     def install_message_hook(self, hook):
-        self.message_hooks.append(hook)
+        self.mav.message_hooks.append(hook)
 
     def install_message_hook_context(self, hook):
         '''installs a message hook which will be removed when the context goes
         away'''
         if self.mav is None:
             return
-        self.message_hooks.append(hook)
+        self.mav.message_hooks.append(hook)
         self.context_get().message_hooks.append(hook)
 
     def remove_message_hook(self, hook):
@@ -4959,16 +4437,7 @@ class TestSuite(abc.ABC):
         once'''
         if self.mav is None:
             return
-        self.message_hooks.remove(hook)
-        if isinstance(hook, TestSuite.MessageHook):
-            hook.hook_removed()
-
-    def install_script_content_context(self, scriptname, content):
-        '''installs an example script with content which will be
-        removed when the context goes away
-        '''
-        self.install_script_content(scriptname, content)
-        self.context_get().installed_scripts.append(scriptname)
+        self.mav.message_hooks.remove(hook)
 
     def install_example_script_context(self, scriptname):
         '''installs an example script which will be removed when the context goes
@@ -4976,18 +4445,11 @@ class TestSuite(abc.ABC):
         self.install_example_script(scriptname)
         self.context_get().installed_scripts.append(scriptname)
 
-    def install_test_script_context(self, scriptnames):
+    def install_test_script_context(self, scriptname):
         '''installs an test script which will be removed when the context goes
         away'''
-        if isinstance(scriptnames, str):
-            scriptnames = [scriptnames]
-        for scriptname in scriptnames:
-            self.install_test_script(scriptname)
-        self.context_get().installed_scripts.extend(scriptnames)
-
-    def install_test_scripts_context(self, *args, **kwargs):
-        '''same as install_test_scripts_context - just pluralised name'''
-        return self.install_test_script_context(*args, **kwargs)
+        self.install_test_script(scriptname)
+        self.context_get().installed_scripts.append(scriptname)
 
     def install_test_modules_context(self):
         '''installs test modules which will be removed when the context goes
@@ -5001,10 +4463,10 @@ class TestSuite(abc.ABC):
         self.install_mavlink_module()
         self.context_get().installed_modules.append("mavlink")
 
-    def install_applet_script_context(self, scriptname, **kwargs):
+    def install_applet_script_context(self, scriptname):
         '''installs an applet script which will be removed when the context goes
         away'''
-        self.install_applet_script(scriptname, **kwargs)
+        self.install_applet_script(scriptname)
         self.context_get().installed_scripts.append(scriptname)
 
     def rootdir(self):
@@ -5035,8 +4497,9 @@ class TestSuite(abc.ABC):
 
         if not match_comments:
             # strip comments from all lines
-            lines1 = [re.sub(r"\s*#.*", "", x) for x in lines1]
-            lines2 = [re.sub(r"\s*#.*", "", x) for x in lines2]
+            lines1 = [re.sub(r"\s*#.*", "", x, re.DOTALL) for x in lines1]
+            lines2 = [re.sub(r"\s*#.*", "", x, re.DOTALL) for x in lines2]
+            # FIXME: because DOTALL doesn't seem to work as expected:
             lines1 = [x.rstrip() for x in lines1]
             lines2 = [x.rstrip() for x in lines2]
             # remove now-empty lines:
@@ -5209,6 +4672,9 @@ class TestSuite(abc.ABC):
             if l1 == l2:
                 # e.g. the first "QGC WPL 110" line
                 continue
+            if re.match(r"0\s", l1):
+                # home changes...
+                continue
             l1 = l1.rstrip()
             l2 = l2.rstrip()
             print("al1: %s" % str(l1))
@@ -5218,29 +4684,54 @@ class TestSuite(abc.ABC):
             # line = int(fields1[0])
             # t = int(fields1[3]) # mission item type
             for (count, (i1, i2)) in enumerate(zip(fields1, fields2)):
-                self.progress(f"{count=} {i1=} {i2=}")
+                # if count == 2: # frame
+                #     if t in [mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED,
+                #              mavutil.mavlink.MAV_CMD_CONDITION_YAW,
+                #              mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH,
+                #              mavutil.mavlink.MAV_CMD_NAV_LOITER_TIME,
+                #              mavutil.mavlink.MAV_CMD_DO_JUMP,
+                #              mavutil.mavlink.MAV_CMD_DO_DIGICAM_CONTROL,
+                #              ]:
+                #         # ardupilot doesn't remember frame on these commands
+                #         if int(i1) == 3:
+                #             i1 = 0
+                #         if int(i2) == 3:
+                #             i2 = 0
+                # if count == 6: # param 3
+                #     if t in [mavutil.mavlink.MAV_CMD_NAV_LOITER_TIME]:
+                #         # ardupilot canonicalises this to -1 for ccw or 1 for cw.
+                #         if float(i1) == 0:
+                #             i1 = 1.0
+                #         if float(i2) == 0:
+                #             i2 = 1.0
+                # if count == 7: # param 4
+                #     if t == mavutil.mavlink.MAV_CMD_NAV_LAND:
+                #         # ardupilot canonicalises "0" to "1" param 4 (yaw)
+                #         if int(float(i1)) == 0:
+                #             i1 = 1
+                #         if int(float(i2)) == 0:
+                #             i2 = 1
                 if 0 <= count <= 3 or 11 <= count <= 11:
                     if int(i1) != int(i2):
-                        raise ValueError(
-                            "Rally points different: "
-                            f"({l1} vs {l2}) " +
-                            f"{int(i1)} vs {int(i2)}) " +
-                            f"({count=}))"
-                        )
+                        raise ValueError("Rally points different: (%s vs %s) (%d vs %d) (count=%u)" %
+                                         (l1, l2, int(i1), int(i2), count))  # NOCI
                     continue
                 if 4 <= count <= 10:
                     f_i1 = float(i1)
                     f_i2 = float(i2)
                     delta = abs(f_i1 - f_i2)
                     max_allowed_delta = 0.000009
-                    self.progress(f"{count=} {f_i1=} {f_i2=}")
                     if delta > max_allowed_delta:
                         raise ValueError(
-                            "Rally has different (float) content: " +
-                            f"({l1} vs {l2}) " +
-                            f"({f_i1} vs {f_i2}) " +
-                            f"({delta:.10f}) " +
-                            f"({count=})")
+                            ("Rally has different (float) content: " +
+                             "(%s vs %s) " +
+                             "(%f vs %f) " +
+                             "(%.10f) " +
+                             "(count=%u)") %
+                            (l1, l2,
+                             f_i1, f_i2,
+                             delta,
+                             count)) # NOCI
                     continue
                 raise ValueError("count %u not handled" % count)
         self.progress("Rally content same")
@@ -5271,7 +4762,7 @@ class TestSuite(abc.ABC):
             os.path.join(testdir, self.current_test_name_directory, filename),
             strict=strict)
 
-    def wp_to_mission_item_int(self, wp, mission_type):
+    def wp_to_mission_item_int(self, wp):
         '''convert a MISSION_ITEM to a MISSION_ITEM_INT. We always send as
            MISSION_ITEM_INT to give cm level accuracy
            Swiped from mavproxy_wp.py
@@ -5292,36 +4783,19 @@ class TestSuite(abc.ABC):
             wp.param4,
             int(wp.x*1.0e7),
             int(wp.y*1.0e7),
-            wp.z,
-            mission_type,
-        )
+            wp.z)
         return wp_int
-
-    def mission_item_protocol_items_from_filepath(self,
-                                                  loaderclass,
-                                                  filepath,
-                                                  target_system=1,
-                                                  target_component=1,
-                                                  ):
-        '''returns a list of mission-item-ints from filepath'''
-        # self.progress("filepath: %s" % filepath)
-        wploader = loaderclass(
-            target_system=target_system,
-            target_component=target_component
-        )
-        itemstype = mavutil.mavlink.enums["MAV_MISSION_TYPE"][wploader.mav_mission_type()].name
-        self.progress(f"Loading {itemstype} ({os.path.basename(filepath)})")
-        wploader.load(filepath)
-        return [self.wp_to_mission_item_int(x, wploader.mav_mission_type()) for x in wploader.wpoints]  # noqa:502
 
     def mission_from_filepath(self, filepath, target_system=1, target_component=1):
         '''returns a list of mission-item-ints from filepath'''
-        return self.mission_item_protocol_items_from_filepath(
-            mavwp.MAVWPLoader,
-            filepath,
+        print("filepath: %s" % filepath)
+        self.progress("Loading mission (%s)" % os.path.basename(filepath))
+        wploader = mavwp.MAVWPLoader(
             target_system=target_system,
-            target_component=target_component,
+            target_component=target_component
         )
+        wploader.load(filepath)
+        return [self.wp_to_mission_item_int(x) for x in wploader.wpoints]
 
     def sitl_home_string_from_mission(self, filename):
         '''return a string of the form "lat,lng,yaw,alt" from the home
@@ -5341,10 +4815,6 @@ class TestSuite(abc.ABC):
         return self.get_home_tuple_from_mission_filepath(
             os.path.join(testdir, self.current_test_name_directory, filename)
         )
-
-    def get_home_location_from_mission(self, filename):
-        (home_lat, home_lon, home_alt, heading) = self.get_home_tuple_from_mission("rover-path-planning-mission.txt")
-        return mavutil.location(home_lat, home_lon)
 
     def get_home_tuple_from_mission_filepath(self, filepath):
         '''gets item 0 from the mission file, returns a tuple suitable for
@@ -5557,8 +5027,6 @@ class TestSuite(abc.ABC):
             items,
             "fence",
             mavutil.mavlink.MAV_MISSION_TYPE_FENCE)
-        if self.use_map and self.mavproxy is not None:
-            self.mavproxy.send('fence list\n')
 
     def check_mission_upload_download(self, items, strict=True):
         self.check_mission_item_upload_download(
@@ -5566,8 +5034,6 @@ class TestSuite(abc.ABC):
             "waypoints",
             mavutil.mavlink.MAV_MISSION_TYPE_MISSION,
             strict=strict)
-        if self.use_map and self.mavproxy is not None:
-            self.mavproxy.send('wp list\n')
 
     def check_rally_upload_download(self, items):
         self.check_mission_item_upload_download(
@@ -5575,8 +5041,6 @@ class TestSuite(abc.ABC):
             "rally",
             mavutil.mavlink.MAV_MISSION_TYPE_RALLY
         )
-        if self.use_map and self.mavproxy is not None:
-            self.mavproxy.send('rally list\n')
 
     def check_dflog_message_rates(self, log_filepath, message_rates):
         reader = self.dfreader_for_path(log_filepath)
@@ -5609,33 +5073,20 @@ class TestSuite(abc.ABC):
         for (t, want_rate) in message_rates.items():
             if t not in counts:
                 raise NotAchievedException("Wanted %s but got none" % t)
+            self.progress("Got (%u) in (%uus)" % (counts[t], delta_time_us))
             got_rate = float(counts[t]) / delta_time_us * 1000000
-            self.progress(f"Got ({counts[t]}) in ({delta_time_us}us) ({got_rate}/s)")
 
             if abs(want_rate - got_rate) > 5:
                 raise NotAchievedException("Not getting %s data at wanted rate want=%f got=%f" %
                                            (t, want_rate, got_rate))
 
-    def generate_rate_sample_log(self, log_bitmask=None):
-        self.context_push()
-        params = {
-            "LOG_DISARMED": 0,
-            "LOG_DARM_RATEMAX": 0,
-            "LOG_FILE_RATEMAX": 0,
-        }
-        if log_bitmask is not None:
-            params["LOG_BITMASK"] = log_bitmask
-
-        self.set_parameters(params)
+    def generate_rate_sample_log(self):
         self.reboot_sitl()
         self.wait_ready_to_arm()
-        self.set_parameter("LOG_DISARMED", 1)
         self.delay_sim_time(20)
-        self.set_parameter("LOG_DISARMED", 0)
         path = self.current_onboard_log_filepath()
         self.progress("Rate sample log (%s)" % path)
-        self.reboot_sitl()  # ensure log is rotated
-        self.context_pop()
+        self.reboot_sitl()
         return path
 
     def rc_defaults(self):
@@ -5658,7 +5109,7 @@ class TestSuite(abc.ABC):
             16: 1500,
         }
 
-    def set_rc_from_map(self, _map, timeout=20, quiet=False):
+    def set_rc_from_map(self, _map, timeout=20):
         map_copy = _map.copy()
         for v in map_copy.values():
             if not isinstance(v, int):
@@ -5673,7 +5124,7 @@ class TestSuite(abc.ABC):
 
         tstart = self.get_sim_time()
         while True:
-            if self.get_sim_time_cached() - tstart > timeout:
+            if tstart - self.get_sim_time_cached() > timeout:
                 raise NotAchievedException("Failed to set RC values")
             m = self.mav.recv_match(type='RC_CHANNELS', blocking=True, timeout=1)
             if m is None:
@@ -5685,8 +5136,7 @@ class TestSuite(abc.ABC):
                     bad_channels += " (ch=%u want=%u got=%u)" % (chan, map_copy[chan], chan_pwm)
                     break
             if len(bad_channels) == 0:
-                if not quiet:
-                    self.progress("RC values good")
+                self.progress("RC values good")
                 break
             self.progress("RC values bad:%s" % bad_channels)
             if not self.rc_thread.is_alive():
@@ -5753,12 +5203,8 @@ class TestSuite(abc.ABC):
         """Setup a simulated RC control to a PWM value"""
         self.set_rc_from_map({chan: pwm}, timeout=timeout)
 
-    def set_servo(self, chan, pwm):
-        """Replicate the functionality of MAVProxy: servo set <ch> <pwm>"""
-        self.run_cmd(mavutil.mavlink.MAV_CMD_DO_SET_SERVO, p1=chan, p2=pwm)
-
     def location_offset_ne(self, location, north, east):
-        '''move location in metres.  You probably wat offset_location_ne'''
+        '''move location in metres'''
         print("old: %f %f" % (location.lat, location.lng))
         (lat, lng) = mp_util.gps_offset(location.lat, location.lng, east, north)
         location.lat = lat
@@ -5768,12 +5214,6 @@ class TestSuite(abc.ABC):
     def home_relative_loc_ne(self, n, e):
         ret = self.home_position_as_mav_location()
         self.location_offset_ne(ret, n, e)
-        return ret
-
-    def home_relative_loc_neu(self, n, e, u):
-        ret = self.home_position_as_mav_location()
-        self.location_offset_ne(ret, n, e)
-        ret.alt += u
         return ret
 
     def zero_throttle(self):
@@ -5825,29 +5265,6 @@ class TestSuite(abc.ABC):
         else:
             return None
 
-    def test_takeoff_check_mode(self, mode, user_takeoff=False, force_disarm=False):
-        # stabilize check
-        self.progress("Motor takeoff check in %s" % mode)
-        self.change_mode(mode)
-        self.zero_throttle()
-        self.wait_ready_to_arm()
-        self.context_push()
-        self.context_collect('STATUSTEXT')
-        self.arm_vehicle()
-        if user_takeoff:
-            self.run_cmd(
-                mavutil.mavlink.MAV_CMD_NAV_TAKEOFF,
-                p7=10,
-            )
-        else:
-            self.set_rc(3, 1700)
-        # we may never see ourselves as armed in a heartbeat
-        self.wait_statustext("Takeoff blocked: ESC RPM out of range", check_context=True)
-        self.context_pop()
-        self.zero_throttle()
-        self.disarm_vehicle(force=force_disarm)
-        self.wait_disarmed()
-
     def set_safetyswitch_on(self, **kwargs):
         self.set_safetyswitch(1, **kwargs)
 
@@ -5866,14 +5283,10 @@ class TestSuite(abc.ABC):
             timeout=30
         )
 
-    def armed(self, cached=False):
-        """Return True if vehicle is armed and safetyoff"""
-        m = None
-        if cached:
-            m = self.mav.messages.get("HEARTBEAT", None)
-        if m is None:
-            m = self.wait_heartbeat()
-        return (m.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED) != 0
+    def armed(self):
+        """Return true if vehicle is armed and safetyoff"""
+        self.wait_heartbeat()
+        return self.mav.motors_armed()
 
     def send_mavlink_arm_command(self):
         self.send_cmd(
@@ -5893,8 +5306,8 @@ class TestSuite(abc.ABC):
     def analog_rangefinder_parameters(self):
         return {
             "RNGFND1_TYPE": 1,
-            "RNGFND1_MIN": 0,
-            "RNGFND1_MAX": 40.00,
+            "RNGFND1_MIN_CM": 0,
+            "RNGFND1_MAX_CM": 4000,
             "RNGFND1_SCALING": 12.12,
             "RNGFND1_PIN": 0,
         }
@@ -6027,8 +5440,8 @@ class TestSuite(abc.ABC):
             m = self.assert_receive_message(message_type, timeout=60)
             roll_deg = math.degrees(m.roll)
             pitch_deg = math.degrees(m.pitch)
-            self.progress("wait_att[%s]: roll=%f desroll=%s pitch=%f despitch=%s" %
-                          (message_type, roll_deg, desroll, pitch_deg, despitch))
+            self.progress("wait_att: roll=%f desroll=%s pitch=%f despitch=%s" %
+                          (roll_deg, desroll, pitch_deg, despitch))
             if desroll is not None and abs(roll_deg - desroll) > tolerance:
                 continue
             if despitch is not None and abs(pitch_deg - despitch) > tolerance:
@@ -6047,16 +5460,16 @@ class TestSuite(abc.ABC):
         tstart = self.get_sim_time()
         while True:
             if self.get_sim_time_cached() - tstart > timeout:
-                raise AutoTestTimeoutException("Failed to achieve (quaternion) attitude")
-            m = self.poll_message(message_type, quiet=True)
+                raise AutoTestTimeoutException("Failed to achieve attitude")
+            m = self.poll_message(message_type)
             q = quaternion.Quaternion([m.q1, m.q2, m.q3, m.q4])
             euler = q.euler
             roll = euler[0]
             pitch = euler[1]
             roll_deg = math.degrees(roll)
             pitch_deg = math.degrees(pitch)
-            self.progress("wait_att_quat[%s]: roll=%f desroll=%s pitch=%f despitch=%s" %
-                          (message_type, roll_deg, desroll, pitch_deg, despitch))
+            self.progress("wait_att_quat: roll=%f desroll=%s pitch=%f despitch=%s" %
+                          (roll_deg, desroll, pitch_deg, despitch))
             if desroll is not None and abs(roll_deg - desroll) > tolerance:
                 continue
             if despitch is not None and abs(pitch_deg - despitch) > tolerance:
@@ -6093,7 +5506,7 @@ class TestSuite(abc.ABC):
         while True:
             if time.time() - start > timeout:
                 raise NotAchievedException("Did not achieve value")
-            m = self.assert_receive_message('SERVO_OUTPUT_RAW')
+            m = self.assert_receive_message('SERVO_OUTPUT_RAW', timeout=1)
             channel_field = "servo%u_raw" % channel
             m_value = getattr(m, channel_field, None)
             self.progress("Servo%u=%u want=%u" % (channel, m_value, value))
@@ -6162,7 +5575,7 @@ class TestSuite(abc.ABC):
                 self.set_output_to_trim(self.get_stick_arming_channel())
                 self.progress("Arm in %ss" % tdelta)  # TODO check arming time
                 return
-            self.progress("Not armed after %f seconds" % (tdelta))
+            print("Not armed after %f seconds" % (tdelta))
             if tdelta > timeout:
                 break
         self.set_output_to_trim(self.get_stick_arming_channel())
@@ -6262,18 +5675,6 @@ class TestSuite(abc.ABC):
             return True
         return False
 
-    def set_parameter_bit(self, name: str, bit_offset: int) -> None:
-        '''set bit in parameter to true, preserving values of other bits'''
-        value = int(self.get_parameter(name))
-        value |= 1 << bit_offset
-        self.set_parameter(name, value)
-
-    def clear_parameter_bit(self, name: str, bit_offset: int) -> None:
-        '''set bit in parameter to true, preserving values of other bits'''
-        value = int(self.get_parameter(name))
-        value &= ~(1 << bit_offset)
-        self.set_parameter(name, value)
-
     def send_set_parameter_direct(self, name, value):
         self.mav.mav.param_set_send(self.sysid_thismav(),
                                     1,
@@ -6367,133 +5768,12 @@ class TestSuite(abc.ABC):
             return
         raise ValueError("Failed to set parameters (%s)" % want)
 
-    def reorder_compass_appearance(self, device_ids):
-        """
-        Set compass appearance order by mapping device IDs to SIM_MAGx_DEVID parameters.
-
-        Args:
-            device_ids: List of device IDs in desired order
-
-        Example:
-            # Swap compass 2 and compass 4
-            original_ids = self.get_sim_mag_devids(6)
-            # Reorder: [dev1, dev4, dev3, dev2, dev5, dev6]
-            reordered = [original_ids[0], original_ids[3], original_ids[2],
-                        original_ids[1], original_ids[4], original_ids[5]]
-            self.reorder_compass_appearance(reordered)
-        """
-        # Build parameter dictionary
-        params = {}
-        for i, dev_id in enumerate(device_ids):
-            param_name = f"SIM_MAG{i + 1}_DEVID"
-            params[param_name] = dev_id
-
-        # Apply the parameters
-        self.set_parameters(params)
-
-    def check_mag_devids_detected(self, num_compasses):
-        """
-        Check if all SIM_MAGx_DEVID values are present in COMPASS_DEV_ID parameters.
-
-        Args:
-            num_compasses: Number of compasses to check
-
-        Raises:
-            NotAchievedException: If any SIM_MAG device ID is not found in COMPASS_DEV_ID slots
-        """
-        # Fetch SIM_MAGx_DEVID values
-        sim_device_ids = self.get_sim_mag_devids(num_compasses)
-
-        # Fetch COMPASS_DEV_ID values
-        compass_dev_ids = []
-        for i in range(1, num_compasses + 1):
-            suffix = "" if i == 1 else str(i)
-            dev_id = self.get_parameter(f"COMPASS_DEV_ID{suffix}")
-            self.progress(f"COMPASS_DEV_ID{suffix} = {dev_id}")
-            compass_dev_ids.append(dev_id)
-
-        # Check that each SIM_MAG device ID is present in COMPASS_DEV_ID
-        for sim_id in sim_device_ids:
-            if sim_id not in compass_dev_ids:
-                raise NotAchievedException(
-                    f"SIM_MAG device ID {sim_id} not found in COMPASS_DEV_ID slots. "
-                    f"SIM IDs: {sim_device_ids}, COMPASS IDs: {compass_dev_ids}"
-                )
-
-        self.progress(f"All {num_compasses} compass device IDs detected")
-
-    def get_sim_mag_devids(self, num_compasses):
-        """
-        Fetch list of device IDs from SIM_MAGx_DEVID parameters.
-
-        Args:
-            num_compasses: Number of compasses to fetch
-
-        Returns:
-            List of device IDs from SIM_MAG1_DEVID through SIM_MAGn_DEVID
-        """
-        device_ids = []
-        for i in range(1, num_compasses + 1):
-            dev_id = self.get_parameter(f"SIM_MAG{i}_DEVID")
-            device_ids.append(dev_id)
-            self.progress(f"SIM_MAG{i}_DEVID = {dev_id}")
-        return device_ids
-
-    # FIXME: modify assert_parameter_value to take epsilon_pct instead:
-    def assert_parameter_value_pct(self, name, expected_value, max_error_percent):
-        value = self.get_parameter_direct(name, verbose=False)
-
-        # Convert to ratio and find limits
-        error_ratio = max_error_percent / 100
-        limits = [expected_value * (1 + error_ratio), expected_value * (1 - error_ratio)]
-
-        # Ensure that min and max are always the correct way round
-        upper_limit = max(limits)
-        lower_limit = min(limits)
-
-        # Work out the true error percentage
-        error_percent = math.nan
-        if expected_value != 0:
-            error_percent = abs(1.0 - (value / expected_value)) * 100
-
-        # Check value is within limits
-        if (value > upper_limit) or (value < lower_limit):
-            raise ValueError("%s expected %f +/- %f%% (%f to %f) got %s with %f%% error" % (
-                name,
-                expected_value,
-                max_error_percent,
-                lower_limit,
-                upper_limit,
-                value,
-                error_percent))
-
-        self.progress("%s: (%f) check passed %f%% error less than %f%%" % (name, value, error_percent, max_error_percent))
-
-    def fetch_all_parameters(self):
-        self.mav.mav.param_request_list_send(self.sysid_thismav(), 1)
-        tstart = self.get_sim_time_cached()
-        ret = {}
-        param_count = 0
-        while True:
-            if param_count > 100 and len(ret) == param_count:
-                break
-            if self.get_sim_time_cached() - tstart > 5:
-                raise NotAchievedException("Did not get all params")
-            m = self.mav.recv_match(type='PARAM_VALUE', blocking=True, timeout=0.1)
-            if m is None:
-                continue
-            if param_count is None or m.param_count > param_count:
-                param_count = m.param_count
-            ret[m.param_id] = m.param_value
-
-        return ret
-
     def get_parameter(self, *args, **kwargs):
         return self.get_parameter_direct(*args, **kwargs)
 
     def send_get_parameter_direct(self, name):
         encname = name
-        if not isinstance(encname, bytes):
+        if sys.version_info.major >= 3 and not isinstance(encname, bytes):
             encname = bytes(encname, 'ascii')
         self.mav.mav.param_request_read_send(self.sysid_thismav(),
                                              1,
@@ -6554,11 +5834,11 @@ class TestSuite(abc.ABC):
                 pass
         raise NotAchievedException("Failed to retrieve parameter (%s)" % name)
 
-    def get_parameters(self, some_list, **kwargs):
+    def get_parameters(self, some_list):
         ret = {}
 
         for n in some_list:
-            ret[n] = self.get_parameter(n, **kwargs)
+            ret[n] = self.get_parameter(n)
 
         return ret
 
@@ -6608,25 +5888,22 @@ class TestSuite(abc.ABC):
         del context.collections[msg_type]
         return ret
 
-    def context_pop(self, process_interaction_allowed=True, hooks_already_removed=False):
+    def context_pop(self, process_interaction_allowed=True):
         """Set parameters to origin values in reverse order."""
         dead = self.contexts.pop()
         # remove hooks first; these hooks can raise exceptions which
         # we really don't want...
-        if not hooks_already_removed:
-            for hook in dead.message_hooks:
-                self.remove_message_hook(hook)
+        for hook in dead.message_hooks:
+            self.remove_message_hook(hook)
         for script in dead.installed_scripts:
             self.remove_installed_script(script)
-        for (message_id, rate_hz) in dead.overridden_message_rates.items():
-            self.set_message_rate_hz(message_id, rate_hz)
+        for (message_id, interval_us) in dead.overridden_message_rates.items():
+            self.set_message_interval(message_id, interval_us)
         for module in dead.installed_modules:
             print("Removing module (%s)" % module)
             self.remove_installed_modules(module)
         if dead.sitl_commandline_customised and len(self.contexts):
             self.contexts[-1].sitl_commandline_customised = True
-        if dead.raising_debug_trap_on_exceptions:
-            sys.settrace(None)
 
         dead_parameters_dict = {}
         for p in dead.parameters:
@@ -6641,9 +5918,6 @@ class TestSuite(abc.ABC):
                 f.close()
             self.start_SITL(wipe=False)
             self.set_streamrate(self.sitl_streamrate())
-        elif dead.reboot_sitl_was_done:
-            self.progress("Doing implicit context-pop reboot")
-            self.reboot_sitl(mark_context=False)
 
     # the following method is broken under Python2; can't **build_opts
     # def context_start_custom_binary(self, extra_defines={}):
@@ -6758,20 +6032,19 @@ class TestSuite(abc.ABC):
                 command_name = mavutil.mavlink.enums["MAV_CMD"][command].name
             except KeyError:
                 command_name = "UNKNOWNu"
-            self.progress("Sending COMMAND_INT to (%u,%u) (%s=%u) (p1=%f p2=%f p3=%f p4=%f p5=%u p6=%u  p7=%f f=%u)" % (
-                target_sysid,
-                target_compid,
-                command_name,
-                command,
-                p1,
-                p2,
-                p3,
-                p4,
-                x,
-                y,
-                z,
-                frame
-            ))
+            self.progress("Sending COMMAND_INT to (%u,%u) (%s=%u) (p1=%f p2=%f p3=%f p4=%f p5=%u p6=%u  p7=%f)" %
+                          (
+                              target_sysid,
+                              target_compid,
+                              command_name,
+                              command,
+                              p1,
+                              p2,
+                              p3,
+                              p4,
+                              x,
+                              y,
+                              z))
         mav.mav.command_int_send(target_sysid,
                                  target_compid,
                                  frame,
@@ -6951,12 +6224,6 @@ class TestSuite(abc.ABC):
     #################################################
     # UTILITIES
     #################################################
-    def lineno(self):
-        '''return line number'''
-        frameinfo = getframeinfo(currentframe().f_back)
-        # print(frameinfo.filename, frameinfo.lineno)
-        return frameinfo.lineno
-
     @staticmethod
     def longitude_scale(lat):
         ret = math.cos(lat * (math.radians(1)))
@@ -7090,17 +6357,22 @@ class TestSuite(abc.ABC):
     def assert_no_capability(self, capability):
         if self.capable(capability):
             name = mavutil.mavlink.enums["MAV_PROTOCOL_CAPABILITY"][capability].name
-            raise NotAchievedException("AutoPilot has feature %s (when it shouldn't)" % (name,))
+            raise NotAchievedException("AutoPilot has feature %s (when it shouln't)" % (name,))
 
     def get_autopilot_capabilities(self):
-        self.context_push()
-        self.context_collect('AUTOPILOT_VERSION')
-        self.run_cmd(
-            mavutil.mavlink.MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES,
-            p1=1,  # 1: Request autopilot version
-        )
-        m = self.assert_receive_message('AUTOPILOT_VERSION', timeout=10, check_context=True)
-        self.context_pop()
+        # Cannot use run_cmd otherwise the respond is lost during the wait for ACK
+        self.mav.mav.command_long_send(self.sysid_thismav(),
+                                       1,
+                                       mavutil.mavlink.MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES,
+                                       0,  # confirmation
+                                       1,  # 1: Request autopilot version
+                                       0,
+                                       0,
+                                       0,
+                                       0,
+                                       0,
+                                       0)
+        m = self.assert_receive_message('AUTOPILOT_VERSION', timeout=10)
         return m.capabilities
 
     def decode_flight_sw_version(self, flight_sw_version: int):
@@ -7175,18 +6447,6 @@ class TestSuite(abc.ABC):
         if mode in mode_map.values():
             return mode
         self.progress("No mode (%s); available modes '%s'" % (mode, mode_map))
-        raise ErrorException("Unknown mode '%s'" % mode)
-
-    def get_mode_string_for_mode(self, mode):
-        if isinstance(mode, str):
-            return mode
-        mode_map = self.mav.mode_mapping()
-        if mode_map is None:
-            return f"mode={mode}"
-        for (n, v) in mode_map.items():
-            if v == mode:
-                return n
-        self.progress(f"No mode ({mode} {type(mode)}); available modes '{mode_map}'")
         raise ErrorException("Unknown mode '%s'" % mode)
 
     def run_cmd_do_set_mode(self,
@@ -7296,17 +6556,17 @@ class TestSuite(abc.ABC):
 
     def guided_achieve_heading(self, heading, accuracy=None):
         tstart = self.get_sim_time()
-        self.run_cmd(
-            mavutil.mavlink.MAV_CMD_CONDITION_YAW,
-            p1=heading,  # target angle
-            p2=10,  # degrees/second
-            p3=1,  # -1 is counter-clockwise, 1 clockwise
-            p4=0,  # 1 for relative, 0 for absolute
-        )
         while True:
             if self.get_sim_time_cached() - tstart > 200:
                 raise NotAchievedException("Did not achieve heading")
-            m = self.assert_receive_message('VFR_HUD')
+            self.run_cmd(
+                mavutil.mavlink.MAV_CMD_CONDITION_YAW,
+                p1=heading,  # target angle
+                p2=10,  # degrees/second
+                p3=1,  # -1 is counter-clockwise, 1 clockwise
+                p4=0,  # 1 for relative, 0 for absolute
+            )
+            m = self.mav.recv_match(type='VFR_HUD', blocking=True)
             self.progress("heading=%d want=%d" % (m.heading, int(heading)))
             if accuracy is not None:
                 delta = abs(m.heading - int(heading))
@@ -7339,17 +6599,22 @@ class TestSuite(abc.ABC):
         self.mavproxy.expect("Loaded module relay")
         self.mavproxy.send("relay set %d %d\n" % (relay_num, on_off))
 
+    def do_fence_en_or_dis_able(self, value, want_result=mavutil.mavlink.MAV_RESULT_ACCEPTED):
+        if value:
+            p1 = 1
+        else:
+            p1 = 0
+        self.run_cmd(
+            mavutil.mavlink.MAV_CMD_DO_FENCE_ENABLE,
+            p1=p1, # param1
+            want_result=want_result,
+        )
+
     def do_fence_enable(self, want_result=mavutil.mavlink.MAV_RESULT_ACCEPTED):
-        self.run_cmd(mavutil.mavlink.MAV_CMD_DO_FENCE_ENABLE, p1=1, want_result=want_result)
+        self.do_fence_en_or_dis_able(True, want_result=want_result)
 
     def do_fence_disable(self, want_result=mavutil.mavlink.MAV_RESULT_ACCEPTED):
-        self.run_cmd(mavutil.mavlink.MAV_CMD_DO_FENCE_ENABLE, p1=0, want_result=want_result)
-
-    def do_fence_disable_floor(self, want_result=mavutil.mavlink.MAV_RESULT_ACCEPTED):
-        self.run_cmd(mavutil.mavlink.MAV_CMD_DO_FENCE_ENABLE, p1=0, p2=8, want_result=want_result)
-
-    def do_fence_enable_except_floor(self, want_result=mavutil.mavlink.MAV_RESULT_ACCEPTED):
-        self.run_cmd(mavutil.mavlink.MAV_CMD_DO_FENCE_ENABLE, p1=1, p2=7, want_result=want_result)
+        self.do_fence_en_or_dis_able(False, want_result=want_result)
 
     #################################################
     # WAIT UTILITIES
@@ -7381,10 +6646,6 @@ class TestSuite(abc.ABC):
                 altitude_source = "GLOBAL_POSITION_INT.relative_alt"
             else:
                 altitude_source = "GLOBAL_POSITION_INT.alt"
-        if altitude_source == "TERRAIN_REPORT.current_height":
-            terrain = self.assert_receive_message('TERRAIN_REPORT')
-            return terrain.current_height
-
         (msg, field) = altitude_source.split('.')
         msg = self.poll_message(msg, quiet=True)
         divisor = 1000.0  # mm is pretty common in mavlink
@@ -7409,8 +6670,6 @@ class TestSuite(abc.ABC):
             raise NotAchievedException("above max height (%f > %f)" %
                                        (m.distance, dist_max))
 
-        self.progress(f"Rangefinder distance {m.distance} is between {dist_min} and {dist_max}")
-
     def assert_distance_sensor_quality(self, quality):
         m = self.assert_receive_message('DISTANCE_SENSOR')
 
@@ -7419,12 +6678,11 @@ class TestSuite(abc.ABC):
                                        (quality, m.signal_quality))
 
     def get_rangefinder_distance(self):
-        '''returns current rangefinder distance in metres'''
-        m = self.assert_receive_message('DISTANCE_SENSOR', timeout=5)
-        return m.current_distance * 0.01
+        m = self.assert_receive_message('RANGEFINDER', timeout=5)
+        return m.distance
 
     def wait_rangefinder_distance(self, dist_min, dist_max, timeout=30, **kwargs):
-        '''wait for DISTANCE_SENSOR distance in metres'''
+        '''wait for RANGEFINDER distance'''
         def validator(value2, target2=None):
             if dist_min <= value2 <= dist_max:
                 return True
@@ -7432,7 +6690,7 @@ class TestSuite(abc.ABC):
                 return False
 
         self.wait_and_maintain(
-            value_name="RangeFinderDistance",
+            value_name="RageFinderDistance",
             target=dist_min,
             current_value_getter=lambda: self.get_rangefinder_distance(),
             accuracy=(dist_max - dist_min),
@@ -7444,7 +6702,7 @@ class TestSuite(abc.ABC):
     def get_esc_rpm(self, esc):
         if esc > 4:
             raise ValueError("Only does 1-4")
-        m = self.assert_receive_message('ESC_TELEMETRY_1_TO_4', verbose=True)
+        m = self.assert_receive_message('ESC_TELEMETRY_1_TO_4', timeout=1, verbose=True)
         return m.rpm[esc-1]
 
     def find_first_set_bit(self, mask):
@@ -7513,13 +6771,13 @@ class TestSuite(abc.ABC):
 
         self.wait_and_maintain(
             value_name="Altitude",
-            target=(altitude_min + altitude_max)*0.5,
+            target=altitude_min,
             current_value_getter=lambda: self.get_altitude(
                 relative=relative,
                 timeout=timeout,
                 altitude_source=altitude_source,
             ),
-            accuracy=(altitude_max - altitude_min)*0.5,
+            accuracy=(altitude_max - altitude_min),
             validator=lambda value2, target2: validator(value2, target2),
             timeout=timeout,
             **kwargs
@@ -7588,14 +6846,12 @@ class TestSuite(abc.ABC):
             **kwargs
         )
 
-    def wait_roll(self, roll, accuracy, timeout=30, absolute_value=False, **kwargs):
+    def wait_roll(self, roll, accuracy, timeout=30, **kwargs):
         """Wait for a given roll in degrees."""
         def get_roll(timeout2):
             msg = self.assert_receive_message('ATTITUDE', timeout=timeout2)
             p = math.degrees(msg.pitch)
             r = math.degrees(msg.roll)
-            if absolute_value:
-                r = abs(r)
             self.progress("Roll %d Pitch %d" % (r, p))
             return r
 
@@ -7646,8 +6902,8 @@ class TestSuite(abc.ABC):
             )
         return self.wait_and_maintain_range(
             value_name,
-            minimum=target - accuracy,
-            maximum=target + accuracy,
+            minimum=target - accuracy/2,
+            maximum=target + accuracy/2,
             current_value_getter=current_value_getter,
             validator=validator,
             timeout=timeout,
@@ -7726,9 +6982,7 @@ class TestSuite(abc.ABC):
                                   (target, last_value))
                     last_fail_print = now
 
-    def validate_kwargs(self, kwargs, valid: dict | None = None):
-        if valid is None:
-            valid = {}
+    def validate_kwargs(self, kwargs, valid={}):
         for key in kwargs:
             if key not in valid:
                 raise NotAchievedException("Invalid kwarg %s" % str(key))
@@ -7942,8 +7196,8 @@ class TestSuite(abc.ABC):
         )
 
     def get_body_frame_velocity(self):
-        gri = self.assert_receive_message('GPS_RAW_INT')
-        att = self.assert_receive_message('ATTITUDE')
+        gri = self.assert_receive_message('GPS_RAW_INT', timeout=1)
+        att = self.assert_receive_message('ATTITUDE', timeout=1)
         return mavextra.gps_velocity_body(gri, att)
 
     def wait_speed_vector_bf(self, speed_vector, accuracy=0.2, timeout=30, **kwargs):
@@ -7962,23 +7216,6 @@ class TestSuite(abc.ABC):
             current_value_getter=lambda: get_speed_vector(timeout),
             validator=lambda value2, target2: validator(value2, target2),
             accuracy=accuracy,
-            timeout=timeout,
-            **kwargs
-        )
-
-    def wait_distance_between(self, series1, series2, min_distance, max_distance, timeout=30, **kwargs):
-        """Wait for distance between two position series to be between two thresholds."""
-        def get_distance():
-            self.drain_mav()
-            m1 = self.mav.messages[series1]
-            m2 = self.mav.messages[series2]
-            return self.get_distance_int(m1, m2)
-
-        self.wait_and_maintain_range(
-            value_name=f"Distance({series1}, {series2})",
-            minimum=min_distance,
-            maximum=max_distance,
-            current_value_getter=lambda: get_distance(),
             timeout=timeout,
             **kwargs
         )
@@ -8080,12 +7317,6 @@ class TestSuite(abc.ABC):
             **kwargs
         )
 
-    def get_local_position_NED(self):
-        '''return a Vector3 repreesenting vehicle position relative to
-        origin in metres, NED'''
-        pos = self.assert_receive_message('LOCAL_POSITION_NED')
-        return Vector3(pos.x, pos.y, pos.z)
-
     def distance_to_local_position(self, local_pos, timeout=30):
         (x, y, z_down) = local_pos  # alt is *up*
 
@@ -8136,20 +7367,6 @@ class TestSuite(abc.ABC):
                 return
             self.delay_sim_time(0.1)
 
-    def wait_parameter_values(self, parameters, timeout=10):
-        need_to_see = copy.copy(parameters)
-        tstart = self.get_sim_time()
-        while True:
-            if self.get_sim_time_cached() - tstart > timeout:
-                raise NotAchievedException(f"Parameters did not get values: {need_to_see}")
-            new_values = self.get_parameters(need_to_see.keys())
-            for (n, v) in new_values.items():
-                self.progress(f"Got parameter value ({n}={v}) want={need_to_see[n]}")
-                if need_to_see[n] == v:
-                    del need_to_see[n]
-            if len(need_to_see) == 0:
-                break
-
     def get_servo_channel_value(self, channel, timeout=2):
         channel_field = "servo%u_raw" % channel
         tstart = self.get_sim_time()
@@ -8168,7 +7385,7 @@ class TestSuite(abc.ABC):
                                  (str(m), channel_field))
             return m_value
 
-    def wait_servo_channel_value(self, channel, value, epsilon=0, timeout=2, comparator=operator.eq):
+    def wait_servo_channel_value(self, channel, value, timeout=2, comparator=operator.eq):
         """wait for channel value comparison (default condition is equality)"""
         channel_field = "servo%u_raw" % channel
         opstring = ("%s" % comparator)[-3:-1]
@@ -8186,41 +7403,16 @@ class TestSuite(abc.ABC):
             if m_value is None:
                 raise ValueError("message (%s) has no field %s" %
                                  (str(m), channel_field))
-            self.progress("SERVO_OUTPUT_RAW.%s got=%u %s want=%u" %
+            self.progress("want SERVO_OUTPUT_RAW.%s=%u %s %u" %
                           (channel_field, m_value, opstring, value))
-            if comparator == operator.eq:
-                if abs(m_value - value) <= epsilon:
-                    return m_value
             if comparator(m_value, value):
-                return m_value
-
-    def wait_servo_channel_in_range(self, channel, v_min, v_max, timeout=2):
-        """wait for channel value to be within acceptable range"""
-        channel_field = "servo%u_raw" % channel
-        tstart = self.get_sim_time()
-        while True:
-            remaining = timeout - (self.get_sim_time_cached() - tstart)
-            if remaining <= 0:
-                raise NotAchievedException("Channel value condition not met")
-            m = self.mav.recv_match(type='SERVO_OUTPUT_RAW',
-                                    blocking=True,
-                                    timeout=remaining)
-            if m is None:
-                continue
-            m_value = getattr(m, channel_field, None)
-            if m_value is None:
-                raise ValueError("message (%s) has no field %s" %
-                                 (str(m), channel_field))
-            self.progress("want %u <= SERVO_OUTPUT_RAW.%s <= %u, got value = %u" %
-                          (v_min, channel_field, v_max, m_value))
-            if (v_min <= m_value) and (m_value <= v_max):
                 return m_value
 
     def assert_servo_channel_value(self, channel, value, comparator=operator.eq):
         """assert channel value (default condition is equality)"""
         channel_field = "servo%u_raw" % channel
         opstring = ("%s" % comparator)[-3:-1]
-        m = self.assert_receive_message('SERVO_OUTPUT_RAW')
+        m = self.assert_receive_message('SERVO_OUTPUT_RAW', timeout=1)
         m_value = getattr(m, channel_field, None)
         if m_value is None:
             raise ValueError("message (%s) has no field %s" %
@@ -8228,20 +7420,6 @@ class TestSuite(abc.ABC):
         self.progress("assert SERVO_OUTPUT_RAW.%s=%u %s %u" %
                       (channel_field, m_value, opstring, value))
         if comparator(m_value, value):
-            return m_value
-        raise NotAchievedException("Wrong value")
-
-    def assert_servo_channel_range(self, channel, value_min, value_max):
-        """assert channel value is within the range [value_min, value_max]"""
-        channel_field = "servo%u_raw" % channel
-        m = self.assert_receive_message('SERVO_OUTPUT_RAW')
-        m_value = getattr(m, channel_field, None)
-        if m_value is None:
-            raise ValueError("message (%s) has no field %s" %
-                             (str(m), channel_field))
-        self.progress("assert SERVO_OUTPUT_RAW.%s=%u in [%u, %u]" %
-                      (channel_field, m_value, value_min, value_max))
-        if m_value >= value_min and m_value <= value_max:
             return m_value
         raise NotAchievedException("Wrong value")
 
@@ -8287,9 +7465,9 @@ class TestSuite(abc.ABC):
             raise NotAchievedException("Expected %s to be %u got %u" %
                                        (channel, value, m_value))
 
-    def send_do_reposition(self,
-                           loc,
-                           frame=mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT):
+    def do_reposition(self,
+                      loc,
+                      frame=mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT):
         '''send a DO_REPOSITION command for a location'''
         self.run_cmd_int(
             mavutil.mavlink.MAV_CMD_DO_REPOSITION,
@@ -8316,9 +7494,38 @@ class TestSuite(abc.ABC):
                                       0, # "land dir"
                                       0) # flags
 
-    def wait_location(self, loc, **kwargs):
-        waiter = WaitAndMaintainLocation(self, loc, **kwargs)
-        waiter.run()
+    def wait_location(self,
+                      loc,
+                      accuracy=5.0,
+                      timeout=30,
+                      target_altitude=None,
+                      height_accuracy=-1,
+                      **kwargs):
+        """Wait for arrival at a location."""
+        def get_distance_to_loc():
+            return self.get_distance(self.mav.location(), loc)
+
+        def validator(value2, empty=None):
+            if value2 <= accuracy:
+                if target_altitude is not None:
+                    height_delta = math.fabs(self.mav.location().alt - target_altitude)
+                    if height_accuracy != -1 and height_delta > height_accuracy:
+                        return False
+                return True
+            else:
+                return False
+        debug_text = "Distance to Location (%.4f, %.4f) " % (loc.lat, loc.lng)
+        if target_altitude is not None:
+            debug_text += ",at altitude %.1f height_accuracy=%.1f, d" % (target_altitude, height_accuracy)
+        self.wait_and_maintain(
+            value_name=debug_text,
+            target=0,
+            current_value_getter=lambda: get_distance_to_loc(),
+            accuracy=accuracy,
+            validator=lambda value2, target2: validator(value2, None),
+            timeout=timeout,
+            **kwargs
+        )
 
     def assert_current_waypoint(self, wpnum):
         seq = self.mav.waypoint_current()
@@ -8345,10 +7552,7 @@ class TestSuite(abc.ABC):
                       wpnum_end,
                       allow_skip=True,
                       max_dist=2,
-                      timeout=400,
-                      ignore_RTL_mode_change=False,
-                      ignore_MANUAL_mode_change=False,
-                      ):
+                      timeout=400):
         """Wait for waypoint ranges."""
         tstart = self.get_sim_time()
         # this message arrives after we set the current WP
@@ -8371,15 +7575,8 @@ class TestSuite(abc.ABC):
             m = self.assert_receive_message('VFR_HUD')
 
             # if we changed mode, fail
-            if not self.mode_is('AUTO'):
-                self.progress(f"{self.mav.flightmode} vs {self.get_mode_from_mode_mapping(mode)}")
-                ignore_mode_change = (
-                    (ignore_RTL_mode_change and self.mode_is('RTL', cached=True)) or
-                    (ignore_MANUAL_mode_change and self.mode_is('MANUAL', cached=True))
-                )
-                if not ignore_mode_change:
-                    new_mode_str = self.get_mode_string_for_mode(self.get_mode())
-                    raise WaitWaypointTimeout(f'Exited {mode} mode to {new_mode_str} ignore={ignore_RTL_mode_change}')
+            if self.mav.flightmode != mode:
+                raise WaitWaypointTimeout('Exited %s mode' % mode)
 
             if self.get_sim_time_cached() - last_wp_msg > 1:
                 self.progress("WP %u (wp_dist=%u Alt=%.02f), current_wp: %u,"
@@ -8410,9 +7607,9 @@ class TestSuite(abc.ABC):
         '''returns the most-recently received instance of message_type'''
         return self.mav.messages[message_type]
 
-    def mode_is(self, mode, cached=False, drain_mav=True, drain_mav_quietly=True):
+    def mode_is(self, mode, cached=False, drain_mav=True):
         if not cached:
-            self.wait_heartbeat(drain_mav=drain_mav, quiet=drain_mav_quietly)
+            self.wait_heartbeat(drain_mav=drain_mav)
         try:
             return self.get_mode_from_mode_mapping(self.mav.flightmode) == self.get_mode_from_mode_mapping(mode)
         except Exception:
@@ -8436,12 +7633,6 @@ class TestSuite(abc.ABC):
     def assert_mode_is(self, mode):
         if not self.mode_is(mode):
             raise NotAchievedException("Expected mode %s" % str(mode))
-
-    def get_mode(self, cached=False, drain_mav=True):
-        '''return numeric custom mode'''
-        if not cached:
-            self.wait_heartbeat(drain_mav=drain_mav)
-        return self.mav.messages['HEARTBEAT'].custom_mode
 
     def wait_gps_sys_status_not_present_or_enabled_and_healthy(self, timeout=30):
         self.progress("Waiting for GPS health")
@@ -8562,11 +7753,8 @@ class TestSuite(abc.ABC):
     def assert_prearm_failure(self,
                               expected_statustext,
                               timeout=5,
-                              ignore_prearm_failures: list | None = None,
+                              ignore_prearm_failures=[],
                               other_prearm_failures_fatal=True):
-        if ignore_prearm_failures is None:
-            ignore_prearm_failures = []
-
         seen_statustext = False
         seen_command_ack = False
 
@@ -8579,8 +7767,8 @@ class TestSuite(abc.ABC):
             now = self.get_sim_time_cached()
             if now - tstart > timeout:
                 raise NotAchievedException(
-                    f"Did not see failure-to-arm messages ({seen_statustext=} {expected_statustext=} {seen_command_ack=})"
-                )
+                    "Did not see failure-to-arm messages (statustext=%s command_ack=%s" %
+                    (seen_statustext, seen_command_ack))
             if now - arm_last_send > 1:
                 arm_last_send = now
                 self.send_mavlink_run_prearms_command()
@@ -8605,9 +7793,7 @@ class TestSuite(abc.ABC):
             if self.mav.motors_armed():
                 raise NotAchievedException("Armed when we shouldn't have")
 
-    def assert_arm_failure(self, expected_statustext, timeout=5, ignore_prearm_failures: list = None):
-        if ignore_prearm_failures is None:
-            ignore_prearm_failures = []
+    def assert_arm_failure(self, expected_statustext, timeout=5, ignore_prearm_failures=[]):
         seen_statustext = False
         seen_command_ack = False
 
@@ -8681,10 +7867,8 @@ Also, ignores heartbeats not from our target system'''
             if m.get_srcSystem() == self.sysid_thismav():
                 return m
 
-    def wait_ekf_happy(self, require_absolute=True, **kwargs):
+    def wait_ekf_happy(self, timeout=45, require_absolute=True):
         """Wait for EKF to be happy"""
-        if "timeout" not in kwargs:
-            kwargs["timeout"] = 45
 
         """ if using SITL estimates directly """
         if (int(self.get_parameter('AHRS_EKF_TYPE')) == 10):
@@ -8704,14 +7888,39 @@ Also, ignores heartbeats not from our target system'''
                                mavutil.mavlink.ESTIMATOR_POS_VERT_ABS |
                                mavutil.mavlink.ESTIMATOR_PRED_POS_HORIZ_ABS)
             error_bits |= mavutil.mavlink.ESTIMATOR_GPS_GLITCH
-        WaitAndMaintainEKFFlags(self, required_value, error_bits, **kwargs).run()
+        self.wait_ekf_flags(required_value, error_bits, timeout=timeout)
 
-    def wait_ekf_flags(self, required_value, error_bits, **kwargs):
-        WaitAndMaintainEKFFlags(self, required_value, error_bits, **kwargs).run()
+    def wait_ekf_flags(self, required_value, error_bits, timeout=30):
+        self.progress("Waiting for EKF value %u" % required_value)
+        last_print_time = 0
+        tstart = self.get_sim_time()
+        m = None
+        while timeout is None or self.get_sim_time_cached() < tstart + timeout:
+            m = self.mav.recv_match(type='EKF_STATUS_REPORT', blocking=True, timeout=timeout)
+            if m is None:
+                continue
+            current = m.flags
+            errors = current & error_bits
+            everything_ok = (errors == 0 and
+                             current & required_value == required_value)
+            if everything_ok or self.get_sim_time_cached() - last_print_time > 1:
+                self.progress("Wait EKF.flags: required:%u current:%u errors=%u" %
+                              (required_value, current, errors))
+                last_print_time = self.get_sim_time_cached()
+            if everything_ok:
+                self.progress("EKF Flags OK")
+                return True
+        m_str = str(m)
+        if m is not None:
+            m_str = self.dump_message_verbose(m)
+        self.progress("Last EKF_STATUS_REPORT message:")
+        self.progress(m_str)
+        raise AutoTestTimeoutException("Failed to get EKF.flags=%u" %
+                                       required_value)
 
     def wait_gps_disable(self, position_horizontal=True, position_vertical=False, timeout=30):
         """Disable GPS and wait for EKF to report the end of assistance from GPS."""
-        self.set_parameter("SIM_GPS1_ENABLE", 0)
+        self.set_parameter("SIM_GPS_DISABLE", 1)
         tstart = self.get_sim_time()
 
         """ if using SITL estimates directly """
@@ -8728,8 +7937,10 @@ Also, ignores heartbeats not from our target system'''
         self.progress("Waiting for EKF not having bits %u" % not_required_value)
         last_print_time = 0
         while timeout is None or self.get_sim_time_cached() < tstart + timeout:
-            esr = self.assert_receive_message('EKF_STATUS_REPORT', timeout=timeout)
-            current = esr.flags
+            m = self.mav.recv_match(type='EKF_STATUS_REPORT', blocking=True, timeout=timeout)
+            if m is None:
+                continue
+            current = m.flags
             if self.get_sim_time_cached() - last_print_time > 1:
                 self.progress("Wait EKF.flags: not required:%u current:%u" %
                               (not_required_value, current))
@@ -8737,7 +7948,6 @@ Also, ignores heartbeats not from our target system'''
             if current & not_required_value != not_required_value:
                 self.progress("GPS disable OK")
                 return
-        self.progress(f"Last EKF_STATUS_REPORT: {esr}")
         raise AutoTestTimeoutException("Failed to get EKF.flags=%u disabled" % not_required_value)
 
     def wait_text(self, *args, **kwargs):
@@ -8753,7 +7963,7 @@ Also, ignores heartbeats not from our target system'''
         if "STATUSTEXT" not in c.collections:
             raise NotAchievedException("Asked to check context but it isn't collecting!")
         for x in c.collections["STATUSTEXT"]:
-            self.progress("  statustext got=(%s) want=(%s)" % (x.text, text))
+            self.progress("  statustext=%s vs text=%s" % (x.text, text))
             if regex:
                 if re.match(text, x.text):
                     return x
@@ -8767,7 +7977,7 @@ Also, ignores heartbeats not from our target system'''
         # Statustexts are often triggered by something we've just
         # done, so we have to be careful not to read any traffic that
         # isn't checked for being our statustext.  That doesn't work
-        # well with getting the current simulation time (which requires
+        # well with getting the curent simulation time (which requires
         # a new SYSTEM_TIME message), so we install a message hook
         # which checks all incoming messages.
         self.progress("Waiting for text : %s" % text.lower())
@@ -8828,9 +8038,6 @@ Also, ignores heartbeats not from our target system'''
     def script_applet_source_path(self, scriptname):
         return os.path.join(self.rootdir(), "libraries", "AP_Scripting", "applets", scriptname)
 
-    def script_modules_source_path(self, scriptname):
-        return os.path.join(self.rootdir(), "libraries", "AP_Scripting", "modules", scriptname)
-
     def installed_script_path(self, scriptname):
         return os.path.join("scripts", os.path.basename(scriptname))
 
@@ -8846,20 +8053,6 @@ Also, ignores heartbeats not from our target system'''
         self.progress("Copying (%s) to (%s)" % (source, dest))
         shutil.copy(source, dest)
 
-    def installed_script_module_path(self, modulename):
-        return os.path.join("scripts", "modules", os.path.basename(modulename))
-
-    def install_script_module(self, source, modulename, install_name=None):
-        if install_name is not None:
-            dest = self.installed_script_module_path(install_name)
-        else:
-            dest = self.installed_script_module_path(modulename)
-
-        destdir = os.path.dirname(dest)
-        os.makedirs(destdir, exist_ok=True)
-        self.progress("Copying (%s) to (%s)" % (source, dest))
-        shutil.copy(source, dest)
-
     def install_test_modules(self):
         source = os.path.join(self.rootdir(), "libraries", "AP_Scripting", "tests", "modules", "test")
         dest = os.path.join("scripts", "modules", "test")
@@ -8872,14 +8065,6 @@ Also, ignores heartbeats not from our target system'''
                                          "message_definitions", "v1.0", "ardupilotmega.xml")
         mavgen.mavgen(mavgen.Opts(output=dest, wire_protocol='2.0', language='Lua'), [ardupilotmega_xml])
         self.progress("Installed mavlink module")
-
-    def install_script_content(self, scriptname, content):
-        dest = self.installed_script_path(scriptname)
-        destdir = os.path.dirname(dest)
-        if not os.path.exists(destdir):
-            os.mkdir(destdir)
-        destPath = pathlib.Path(dest)
-        destPath.write_text(content)
 
     def install_example_script(self, scriptname):
         source = self.script_example_source_path(scriptname)
@@ -8901,10 +8086,6 @@ Also, ignores heartbeats not from our target system'''
             pass
         except OSError:
             pass
-
-    def remove_installed_script_module(self, modulename):
-        path = self.installed_script_module_path(modulename)
-        os.unlink(path)
 
     def remove_installed_modules(self, modulename):
         dest = os.path.join("scripts", "modules", modulename)
@@ -8968,8 +8149,10 @@ Also, ignores heartbeats not from our target system'''
                       (self.terrain_data_messages_sent,))
 
     def send_statustext(self, text):
-        if not isinstance(text, bytes):
+        if sys.version_info.major >= 3 and not isinstance(text, bytes):
             text = bytes(text, "ascii")
+        elif 'unicode' in str(type(text)):
+            text = text.encode('ascii')
         seq = 0
         while len(text):
             self.mav.mav.statustext_send(mavutil.mavlink.MAV_SEVERITY_WARNING, text[:50], id=self.statustext_id, chunk_seq=seq)
@@ -8983,27 +8166,29 @@ Also, ignores heartbeats not from our target system'''
         return ''.join(traceback.format_stack())
 
     def get_exception_stacktrace(self, e):
-        ret = "%s\n" % e
-        ret += ''.join(traceback.format_exception(type(e),
-                                                  e,
-                                                  tb=e.__traceback__))
-        return ret
+        if sys.version_info[0] >= 3:
+            ret = "%s\n" % e
+            ret += ''.join(traceback.format_exception(type(e),
+                                                      e,
+                                                      tb=e.__traceback__))
+            return ret
+
+        # Python2:
+        return traceback.format_exc(e)
 
     def bin_logs(self):
         return glob.glob("logs/*.BIN")
 
     def remove_bin_logs(self):
-        util.run_cmd('rm -f logs/*.BIN logs/LASTLOG.TXT')
+        util.run_cmd('/bin/rm -f logs/*.BIN logs/LASTLOG.TXT')
 
     def remove_ardupilot_terrain_cache(self):
         '''removes the terrain files ArduPilot keeps in its onboiard storage'''
-        util.run_cmd('rm -f %s' % util.reltopdir("terrain/*.DAT"))
+        util.run_cmd('/bin/rm -f %s' % util.reltopdir("terrain/*.DAT"))
 
     def check_logs(self, name):
         '''called to move relevant log files from our working directory to the
         buildlogs directory'''
-        if not self.move_logs_on_test_failure:
-            return
         to_dir = self.logs_dir
         # move telemetry log files
         for log in glob.glob("autotest-*.tlog"):
@@ -9096,7 +8281,7 @@ Also, ignores heartbeats not from our target system'''
 
         tee = TeeBoth(test_output_filename, 'w', self.mavproxy_logfile, suppress_stdout=suppress_stdout)
 
-        start_message_hooks = copy.copy(self.message_hooks)
+        start_message_hooks = self.mav.message_hooks
 
         prettyname = "%s (%s)" % (name, desc)
         self.start_test(prettyname)
@@ -9107,8 +8292,6 @@ Also, ignores heartbeats not from our target system'''
         start_time = time.time()
 
         orig_speedup = None
-
-        hooks_removed = False
 
         ex = None
         try:
@@ -9130,10 +8313,9 @@ Also, ignores heartbeats not from our target system'''
             ex = e
             # reset the message hooks; we've failed-via-exception and
             # can't expect the hooks to have been cleaned up
-            for h in copy.copy(self.message_hooks):
+            for h in self.mav.message_hooks:
                 if h not in start_message_hooks:
-                    self.message_hooks.remove(h)
-            hooks_removed = True
+                    self.mav.message_hooks.remove(h)
         self.test_timings[desc] = time.time() - start_time
         reset_needed = self.contexts[-1].sitl_commandline_customised
 
@@ -9160,7 +8342,7 @@ Also, ignores heartbeats not from our target system'''
             reset_needed = True
 
         try:
-            self.context_pop(process_interaction_allowed=ardupilot_alive, hooks_already_removed=hooks_removed)
+            self.context_pop(process_interaction_allowed=ardupilot_alive)
         except Exception as e:
             self.print_exception_caught(e, send_statustext=False)
             passed = False
@@ -9172,7 +8354,6 @@ Also, ignores heartbeats not from our target system'''
             if ex is None:
                 ex = ArmedAtEndOfTestException("Still armed at end of test")
             self.progress("Armed at end of test; force-rebooting SITL")
-            self.set_rc_default()  # otherwise we might start calibrating ESCs...
             try:
                 self.disarm_vehicle(force=True)
             except AutoTestTimeoutException:
@@ -9183,8 +8364,7 @@ Also, ignores heartbeats not from our target system'''
                 self.reset_SITL_commandline()
             else:
                 self.progress("Force-rebooting SITL")
-                self.zero_throttle()
-                self.reboot_sitl(startup_location_dist_max=1000000) # that'll learn it
+                self.reboot_sitl() # that'll learn it
             passed = False
         elif ardupilot_alive and not passed:  # implicit reboot after a failed test:
             self.progress("Test failed but ArduPilot process alive; rebooting")
@@ -9214,15 +8394,15 @@ Also, ignores heartbeats not from our target system'''
             # pop off old contexts to clean up message hooks etc
             while len(self.contexts) > old_contexts_length:
                 try:
-                    self.context_pop(process_interaction_allowed=ardupilot_alive, hooks_already_removed=hooks_removed)
+                    self.context_pop(process_interaction_allowed=ardupilot_alive)
                 except Exception as e:
                     self.print_exception_caught(e, send_statustext=False)
             self.progress("Done popping extra contexts")
 
         # make sure we don't leave around stray listeners:
-        if len(self.message_hooks) != len(start_message_hooks):
+        if len(self.mav.message_hooks) != len(start_message_hooks):
             self.progress("Stray message listeners: %s vs start %s" %
-                          (str(self.message_hooks), str(start_message_hooks)))
+                          (str(self.mav.message_hooks), str(start_message_hooks)))
             passed = False
 
         if passed:
@@ -9323,13 +8503,11 @@ Also, ignores heartbeats not from our target system'''
             "gdb_no_tui": self.gdb_no_tui,
             "gdbserver": self.gdbserver,
             "lldb": self.lldb,
-            "strace": self.strace,
             "home": sitl_home,
             "speedup": self.speedup,
             "valgrind": self.valgrind,
             "callgrind": self.callgrind,
             "wipe": True,
-            "enable_fgview": self.enable_fgview,
         }
         start_sitl_args.update(**sitl_args)
         if ("defaults_filepath" not in start_sitl_args or
@@ -9388,7 +8566,6 @@ Also, ignores heartbeats not from our target system'''
             "gdb_no_tui": self.gdb_no_tui,
             "gdbserver": self.gdbserver,
             "lldb": self.lldb,
-            "strace": self.strace,
             "home": self.sitl_home(),
             "speedup": self.speedup,
             "valgrind": self.valgrind,
@@ -9418,7 +8595,7 @@ Also, ignores heartbeats not from our target system'''
         return self.use_map
 
     def init(self):
-        """Initialize autotest feature."""
+        """Initilialize autotest feature."""
         self.mavproxy_logfile = self.open_mavproxy_logfile()
 
         if self.frame is None:
@@ -9492,7 +8669,8 @@ Also, ignores heartbeats not from our target system'''
                         m.mission_type == 0):
                     # this is just MAVProxy trying to screw us up
                     continue
-                raise NotAchievedException(f"Received unexpected mission ack {self.dump_message_verbose(m)}")
+                else:
+                    raise NotAchievedException("Received unexpected mission ack %s" % str(m))
 
             self.progress("Handling request for item %u/%u" % (m.seq, len(items)-1))
             self.progress("Item (%s)" % str(items[m.seq]))
@@ -9507,7 +8685,7 @@ Also, ignores heartbeats not from our target system'''
                 raise NotAchievedException("received request for item from wrong mission type")
 
             if items[m.seq].mission_type != mission_type:
-                raise NotAchievedException(f"supplied item not of correct mission type (want={mission_type} got={items[m.seq].mission_type}")  # noqa:501
+                raise NotAchievedException("supplied item not of correct mission type")
             if items[m.seq].target_system != target_system:
                 raise NotAchievedException("supplied item not of correct target system")
             if items[m.seq].target_component != target_component:
@@ -9523,26 +8701,13 @@ Also, ignores heartbeats not from our target system'''
 
             timeout += 10  # we received a good request for item; be generous with our timeouts
 
-        m = self.assert_receive_message('MISSION_ACK')
+        m = self.assert_receive_message('MISSION_ACK', timeout=1)
         if m.mission_type != mission_type:
             raise NotAchievedException("Mission ack not of expected mission type")
         if m.type != mavutil.mavlink.MAV_MISSION_ACCEPTED:
             raise NotAchievedException("Mission upload failed (%s)" %
                                        (mavutil.mavlink.enums["MAV_MISSION_RESULT"][m.type].name),)
         self.progress("Upload of all %u items succeeded" % len(items))
-
-    def assert_fetch_mission_item_int(self, target_system, target_component, seq, mission_type):
-        self.mav.mav.mission_request_int_send(target_system,
-                                              target_component,
-                                              seq,
-                                              mission_type)
-        m = self.assert_receive_message(
-            'MISSION_ITEM_INT',
-            condition=f'MISSION_ITEM_INT.mission_type=={mission_type}',
-        )
-        if m is None:
-            raise NotAchievedException("Did not receive MISSION_ITEM_INT")
-        return m
 
     def download_using_mission_protocol(self, mission_type, verbose=False, timeout=10):
         '''mavlink2 required'''
@@ -9566,7 +8731,7 @@ Also, ignores heartbeats not from our target system'''
                 if m.target_system == 255 and m.target_component == 0:
                     # this was for MAVProxy
                     continue
-                self.progress(self.dump_message_verbose(m))
+                self.progress("Mission ACK: %s" % str(m))
                 raise NotAchievedException("Received MISSION_ACK while waiting for MISSION_COUNT")
             if m.get_type() != 'MISSION_COUNT':
                 continue
@@ -9595,7 +8760,16 @@ Also, ignores heartbeats not from our target system'''
                 return items
             self.progress("Requesting item %u (remaining=%u)" %
                           (next_to_request, len(remaining_to_receive)))
-            m = self.assert_fetch_mission_item_int(target_system, target_component, next_to_request, mission_type)
+            self.mav.mav.mission_request_int_send(target_system,
+                                                  target_component,
+                                                  next_to_request,
+                                                  mission_type)
+            m = self.mav.recv_match(type='MISSION_ITEM_INT',
+                                    blocking=True,
+                                    timeout=5,
+                                    condition='MISSION_ITEM_INT.mission_type==%u' % mission_type)
+            if m is None:
+                raise NotAchievedException("Did not receive MISSION_ITEM_INT")
             if m.target_system != self.mav.source_system:
                 raise NotAchievedException("Wrong target system (want=%u got=%u)" %
                                            (self.mav.source_system, m.target_system))
@@ -9615,7 +8789,7 @@ Also, ignores heartbeats not from our target system'''
     def dump_message_verbose(self, m):
         '''return verbose dump of m.  Wraps the pymavlink routine which
         inconveniently takes a filehandle'''
-        f = io.StringIO()
+        f = StringIO.StringIO()
         mavutil.dump_message_verbose(f, m)
         return f.getvalue()
 
@@ -9682,20 +8856,6 @@ Also, ignores heartbeats not from our target system'''
                                 location.alt,
                                 location.heading)
 
-    def offset_location_heading_distance(self, location, bearing, distance):
-        (target_lat, target_lng) = mavextra.gps_newpos(
-            location.lat,
-            location.lng,
-            bearing,
-            distance
-        )
-        return mavutil.location(
-            target_lat,
-            target_lng,
-            location.alt,
-            location.heading
-        )
-
     def monitor_groundspeed(self, want, tolerance=0.5, timeout=5):
         tstart = self.get_sim_time()
         while True:
@@ -9710,15 +8870,6 @@ Also, ignores heartbeats not from our target system'''
                                            (m.groundspeed, want))
             self.progress("GroundSpeed OK (got=%f) (want=%f)" %
                           (m.groundspeed, want))
-
-    def set_home(self, loc):
-        '''set home to supplied loc'''
-        self.run_cmd_int(
-            mavutil.mavlink.MAV_CMD_DO_SET_HOME,
-            p5=int(loc.lat*1e7),
-            p6=int(loc.lng*1e7),
-            p7=loc.alt,
-        )
 
     def SetHome(self):
         '''Setting and fetching of home'''
@@ -10004,7 +9155,7 @@ Also, ignores heartbeats not from our target system'''
                 self.set_parameter("COMPASS_ORIENT%d" % count, 0)
 
             # Only care about compass prearm
-            self.set_parameter("ARMING_SKIPCHK", ~(1 << 2))
+            self.set_parameter("ARMING_CHECK", 4)
 
         #################################################
         def do_test_mag_cal(mavproxy, params, compass_tnumber):
@@ -10281,205 +9432,106 @@ Also, ignores heartbeats not from our target system'''
 
     def CompassReordering(self):
         '''Test Compass reordering when priorities are changed'''
-        originals = {
-            "COMPASS_OFS_X": 1.1,
-            "COMPASS_OFS_Y": 1.2,
-            "COMPASS_OFS_Z": 1.3,
-            "COMPASS_DIA_X": 1.4,
-            "COMPASS_DIA_Y": 1.5,
-            "COMPASS_DIA_Z": 1.6,
-            "COMPASS_ODI_X": 1.7,
-            "COMPASS_ODI_Y": 1.8,
-            "COMPASS_ODI_Z": 1.9,
-            "COMPASS_MOT_X": 1.91,
-            "COMPASS_MOT_Y": 1.92,
-            "COMPASS_MOT_Z": 1.93,
-            "COMPASS_SCALE": 1.94,
-            "COMPASS_ORIENT": 1,
-            "COMPASS_EXTERNAL": 2,
-
-            "COMPASS_OFS2_X": 2.1,
-            "COMPASS_OFS2_Y": 2.2,
-            "COMPASS_OFS2_Z": 2.3,
-            "COMPASS_DIA2_X": 2.4,
-            "COMPASS_DIA2_Y": 2.5,
-            "COMPASS_DIA2_Z": 2.6,
-            "COMPASS_ODI2_X": 2.7,
-            "COMPASS_ODI2_Y": 2.8,
-            "COMPASS_ODI2_Z": 2.9,
-            "COMPASS_MOT2_X": 2.91,
-            "COMPASS_MOT2_Y": 2.92,
-            "COMPASS_MOT2_Z": 2.93,
-            "COMPASS_SCALE2": 2.94,
-            "COMPASS_ORIENT2": 3,
-            "COMPASS_EXTERN2": 4,
-
-            "COMPASS_OFS3_X": 3.1,
-            "COMPASS_OFS3_Y": 3.2,
-            "COMPASS_OFS3_Z": 3.3,
-            "COMPASS_DIA3_X": 3.4,
-            "COMPASS_DIA3_Y": 3.5,
-            "COMPASS_DIA3_Z": 3.6,
-            "COMPASS_ODI3_X": 3.7,
-            "COMPASS_ODI3_Y": 3.8,
-            "COMPASS_ODI3_Z": 3.9,
-            "COMPASS_MOT3_X": 3.91,
-            "COMPASS_MOT3_Y": 3.92,
-            "COMPASS_MOT3_Z": 3.93,
-            "COMPASS_SCALE3": 3.94,
-            "COMPASS_ORIENT3": 5,
-            "COMPASS_EXTERN3": 6,
-        }
-
-        # quick sanity check to ensure all values are unique:
-        if len(originals.values()) != len(set(originals.values())):
-            raise NotAchievedException("Values are not all unique!")
-
-        self.progress("Setting parameters")
-        self.set_parameters(originals)
-
-        self.reboot_sitl()
-
-        # no transforms means our originals should be our finals:
-        self.test_mag_reordering_assert_mag_transform(originals, [])
-
-        self.start_subtest("Pushing 1st mag to 3rd")
         self.context_push()
-        # now try reprioritising compass 1 to be higher than compass 0:
-        prio1_id = self.get_parameter("COMPASS_PRIO1_ID")
-        prio2_id = self.get_parameter("COMPASS_PRIO2_ID")
-        prio3_id = self.get_parameter("COMPASS_PRIO3_ID")
-        self.set_parameters({
-            "COMPASS_PRIO1_ID": prio2_id,
-            "COMPASS_PRIO2_ID": prio3_id,
-            "COMPASS_PRIO3_ID": prio1_id,
-        })
+        ex = None
+        try:
+            originals = {
+                "COMPASS_OFS_X": 1.1,
+                "COMPASS_OFS_Y": 1.2,
+                "COMPASS_OFS_Z": 1.3,
+                "COMPASS_DIA_X": 1.4,
+                "COMPASS_DIA_Y": 1.5,
+                "COMPASS_DIA_Z": 1.6,
+                "COMPASS_ODI_X": 1.7,
+                "COMPASS_ODI_Y": 1.8,
+                "COMPASS_ODI_Z": 1.9,
+                "COMPASS_MOT_X": 1.91,
+                "COMPASS_MOT_Y": 1.92,
+                "COMPASS_MOT_Z": 1.93,
+                "COMPASS_SCALE": 1.94,
+                "COMPASS_ORIENT": 1,
+                "COMPASS_EXTERNAL": 2,
 
-        self.reboot_sitl()
+                "COMPASS_OFS2_X": 2.1,
+                "COMPASS_OFS2_Y": 2.2,
+                "COMPASS_OFS2_Z": 2.3,
+                "COMPASS_DIA2_X": 2.4,
+                "COMPASS_DIA2_Y": 2.5,
+                "COMPASS_DIA2_Z": 2.6,
+                "COMPASS_ODI2_X": 2.7,
+                "COMPASS_ODI2_Y": 2.8,
+                "COMPASS_ODI2_Z": 2.9,
+                "COMPASS_MOT2_X": 2.91,
+                "COMPASS_MOT2_Y": 2.92,
+                "COMPASS_MOT2_Z": 2.93,
+                "COMPASS_SCALE2": 2.94,
+                "COMPASS_ORIENT2": 3,
+                "COMPASS_EXTERN2": 4,
 
-        self.test_mag_reordering_assert_mag_transform(originals, [
-            (2, 1),
-            (3, 2),
-            (1, 3),
-        ])
+                "COMPASS_OFS3_X": 3.1,
+                "COMPASS_OFS3_Y": 3.2,
+                "COMPASS_OFS3_Z": 3.3,
+                "COMPASS_DIA3_X": 3.4,
+                "COMPASS_DIA3_Y": 3.5,
+                "COMPASS_DIA3_Z": 3.6,
+                "COMPASS_ODI3_X": 3.7,
+                "COMPASS_ODI3_Y": 3.8,
+                "COMPASS_ODI3_Z": 3.9,
+                "COMPASS_MOT3_X": 3.91,
+                "COMPASS_MOT3_Y": 3.92,
+                "COMPASS_MOT3_Z": 3.93,
+                "COMPASS_SCALE3": 3.94,
+                "COMPASS_ORIENT3": 5,
+                "COMPASS_EXTERN3": 6,
+            }
 
-        self.progress("Setting priorities back to original order")
-        self.set_parameters({
-            "COMPASS_PRIO1_ID": prio1_id,
-            "COMPASS_PRIO2_ID": prio2_id,
-            "COMPASS_PRIO3_ID": prio3_id,
-        })
+            # quick sanity check to ensure all values are unique:
+            if len(originals.values()) != len(set(originals.values())):
+                raise NotAchievedException("Values are not all unique!")
 
-        self.reboot_sitl()
+            self.progress("Setting parameters")
+            self.set_parameters(originals)
 
-        self.test_mag_reordering_assert_mag_transform(originals, [
-            (1, 1),
-            (2, 2),
-            (3, 3),
-        ])
+            self.reboot_sitl()
 
-        self.progress("And reverse ordering")
-        self.set_parameters({
-            "COMPASS_PRIO1_ID": prio3_id,
-            "COMPASS_PRIO2_ID": prio2_id,
-            "COMPASS_PRIO3_ID": prio1_id,
-        })
+            # no transforms means our originals should be our finals:
+            self.test_mag_reordering_assert_mag_transform(originals, [])
 
-        self.reboot_sitl()
+            self.start_subtest("Pushing 1st mag to 3rd")
+            ey = None
+            self.context_push()
+            try:
+                # now try reprioritising compass 1 to be higher than compass 0:
+                prio1_id = self.get_parameter("COMPASS_PRIO1_ID")
+                prio2_id = self.get_parameter("COMPASS_PRIO2_ID")
+                prio3_id = self.get_parameter("COMPASS_PRIO3_ID")
+                self.set_parameter("COMPASS_PRIO1_ID", prio2_id)
+                self.set_parameter("COMPASS_PRIO2_ID", prio3_id)
+                self.set_parameter("COMPASS_PRIO3_ID", prio1_id)
 
-        self.test_mag_reordering_assert_mag_transform(originals, [
-            (1, 3),
-            (2, 2),
-            (3, 1),
-        ])
+                self.reboot_sitl()
 
+                self.test_mag_reordering_assert_mag_transform(originals, [(2, 1),
+                                                                          (3, 2),
+                                                                          (1, 3)])
+
+            except Exception as e:
+                self.progress("Caught exception: %s" %
+                              self.get_exception_stacktrace(e))
+                ey = e
+            self.context_pop()
+            self.reboot_sitl()
+            if ey is not None:
+                raise ey
+
+        except Exception as e:
+            self.progress("Caught exception: %s" %
+                          self.get_exception_stacktrace(e))
+            ex = e
         self.context_pop()
-
-    def SixCompassCalibrationAndReordering(self):
-        '''Test reordering of 6 simulated compasses by changing priority and appearance order'''
-        self.context_push()
-
-        total_compasses = 6
-
-        self.progress("Setting up 6 simulated I2C compasses with calibration")
-
-        # Fetch existing SIM_MAGx_DEVID values
-        device_ids = self.get_sim_mag_devids(total_compasses)
-
-        # disable force saving dev_ids for subsequent boots
-        self.set_parameter("SIM_MAG_SAVE_IDS", 0)
-
         self.reboot_sitl()
-        self.wait_ready_to_arm()
-
-        # Verify all 6 compasses are detected (stored in DEV_ID parameters)
-        self.progress("Verifying 6 compasses detected in DEV_ID slots")
-        self.check_mag_devids_detected(total_compasses)
-
-        # Reboot to apply changes
-        self.progress("Rebooting to apply reordering")
-        self.reboot_sitl()
-
-        def wait_correct_compass_prearm_message():
-            # Check for correct compass prearm messages
-            # We expect "PreArm: Compass not calibrated" but NOT
-            # "PreArm: Compass x not found" or any other compass prearm message
-            self.progress("Waiting for compass prearm message")
-            self.context_collect("STATUSTEXT")
-            msg = self.wait_statustext("PreArm: Compass", timeout=60, check_context=True)
-
-            # Check if we got the expected message or an unexpected one
-            if "not found" in msg.text.lower():
-                self.context_clear_collection("STATUSTEXT")
-                raise NotAchievedException(f"Unexpected compass not found: {msg.text}")
-            elif "not calibrated" in msg.text.lower():
-                self.progress(f"Got expected prearm failure: {msg.text}")
-            else:
-                self.context_clear_collection("STATUSTEXT")
-                raise NotAchievedException(f"Unexpected compass prearm message: {msg.text}")
-
-            self.context_clear_collection("STATUSTEXT")
-
-        # Change appearance order: swap positions 2 and 4
-        # Reorder: [dev1, dev4, dev3, dev2, dev5, dev6]
-        reordered = [device_ids[0], device_ids[3], device_ids[2],
-                     device_ids[1], device_ids[4], device_ids[5]]
-        self.reorder_compass_appearance(reordered)
-
-        # Set priority for compass 4
-        self.set_parameter("COMPASS_PRIO3_ID", device_ids[3])
-
-        self.reboot_sitl()
-        wait_correct_compass_prearm_message()
-
-        # Verify all 6 compasses are still present (in any DEV_ID slot)
-        self.progress("Verifying all 6 compasses still present after reordering")
-        self.check_mag_devids_detected(total_compasses)
-
-        self.reorder_compass_appearance(reordered)
-        self.progress("Setting priorities to use last three compasses")
-        self.set_parameters({
-            "COMPASS_PRIO1_ID": device_ids[3],
-            "COMPASS_PRIO2_ID": device_ids[4],
-            "COMPASS_PRIO3_ID": device_ids[5],
-        })
-        self.reboot_sitl()
-        wait_correct_compass_prearm_message()
-        self.check_mag_devids_detected(total_compasses)
-
-        # revert to original
-        self.progress("Reverting to original compass priorities")
-        self.reorder_compass_appearance(device_ids)
-        self.set_parameters({
-            "COMPASS_PRIO1_ID": device_ids[0],
-            "COMPASS_PRIO2_ID": device_ids[1],
-            "COMPASS_PRIO3_ID": device_ids[2],
-        })
-        self.reboot_sitl()
-        self.wait_ready_to_arm()
-
-        self.progress("SixCompassCalibrationAndReordering completed successfully")
-        self.context_pop()
+        if ex is not None:
+            raise ex
 
     # something about SITLCompassCalibration appears to fail
     # this one, so we put it first:
@@ -10551,7 +9603,7 @@ Also, ignores heartbeats not from our target system'''
             # wait until we definitely know where we are:
             self.poll_home_position(timeout=120)
 
-            ss = self.assert_receive_message('SIMSTATE', verbose=True)
+            ss = self.assert_receive_message('SIMSTATE', timeout=1, verbose=True)
 
             self.run_cmd(
                 mavutil.mavlink.MAV_CMD_FIXED_MAG_CAL_YAW,
@@ -10599,13 +9651,13 @@ Also, ignores heartbeats not from our target system'''
             self.arm_vehicle()
             tstart = self.get_sim_time()
             last_status = 0
-            mavproxy.send('repeat add 1 dataflash_logger status\n')
             while True:
                 now = self.get_sim_time()
                 if now - tstart > 60:
                     break
                 if now - last_status > 5:
                     last_status = now
+                    mavproxy.send('dataflash_logger status\n')
                     # seen on autotest: Active Rate(3s):97.790kB/s Block:164 Missing:0 Fixed:0 Abandoned:0
                     mavproxy.expect(r"Active Rate\([0-9]+s\):([0-9]+[.][0-9]+)")
                     rate = float(mavproxy.match.group(1))
@@ -10616,11 +9668,11 @@ Also, ignores heartbeats not from our target system'''
                     if rate < desired_rate:
                         raise NotAchievedException("Exceptionally low transfer rate (%u < %u)" % (rate, desired_rate))
             self.disarm_vehicle()
-            mavproxy.send('repeat remove 0\n')
         except Exception as e:
             self.print_exception_caught(e)
             self.disarm_vehicle()
             ex = e
+        self.context_pop()
         self.mavproxy_unload_module(mavproxy, 'dataflash_logger')
 
         # the following things won't work - but they shouldn't die either:
@@ -10639,8 +9691,6 @@ Also, ignores heartbeats not from our target system'''
         # no response to this...
 
         self.mavproxy_unload_module(mavproxy, 'log')
-
-        self.context_pop()
 
         self.stop_mavproxy(mavproxy)
         self.reboot_sitl()
@@ -10717,7 +9767,7 @@ Also, ignores heartbeats not from our target system'''
         class Capturing(list):
             def __enter__(self):
                 self._stderr = sys.stderr
-                sys.stderr = self._stringio = io.StringIO()
+                sys.stderr = self._stringio = StringIO.StringIO()
                 return self
 
             def __exit__(self, *args):
@@ -10830,8 +9880,8 @@ Also, ignores heartbeats not from our target system'''
         '''Arm features'''
         # TEST ARMING/DISARM
         self.delay_sim_time(12)  # wait for gyros/accels to be happy
-        if self.get_parameter("ARMING_SKIPCHK") != 0 and not self.is_sub():
-            raise ValueError("Arming skipped checks should be 0")
+        if self.get_parameter("ARMING_CHECK") != 1.0 and not self.is_sub():
+            raise ValueError("Arming check should be 1")
         if not self.is_sub() and not self.is_tracker():
             self.set_parameter("ARMING_RUDDER", 2)  # allow arm and disarm with rudder on first tests
         if self.is_copter():
@@ -11048,7 +10098,7 @@ Also, ignores heartbeats not from our target system'''
                     p1=1,  # ARM
                     want_result=mavutil.mavlink.MAV_RESULT_FAILED,
                 )
-                self.set_parameter("SIM_GPS1_ENABLE", 1)
+                self.set_parameter("SIM_GPS_DISABLE", 0)
                 self.wait_ekf_happy() # EKF may stay unhappy for a while
                 self.progress("PASS not able to arm without Position in mode : %s" % mode)
             if mode in self.get_no_position_not_settable_modes_list():
@@ -11058,10 +10108,10 @@ Also, ignores heartbeats not from our target system'''
                 try:
                     self.change_mode(mode, timeout=15)
                 except AutoTestTimeoutException:
-                    self.set_parameter("SIM_GPS1_ENABLE", 1)
+                    self.set_parameter("SIM_GPS_DISABLE", 0)
                     self.progress("PASS not able to set mode without Position : %s" % mode)
                 except ValueError:
-                    self.set_parameter("SIM_GPS1_ENABLE", 1)
+                    self.set_parameter("SIM_GPS_DISABLE", 0)
                     self.progress("PASS not able to set mode without Position : %s" % mode)
             if mode == "FOLLOW":
                 self.set_parameter("FOLL_ENABLE", 0)
@@ -11183,7 +10233,7 @@ Also, ignores heartbeats not from our target system'''
             run_cmd = self.run_cmd
 
         self.send_get_message_interval(victim_message, mav=mav)
-        m = self.assert_receive_message('MESSAGE_INTERVAL', mav=mav)
+        m = self.assert_receive_message('MESSAGE_INTERVAL', timeout=1, mav=mav)
 
         if isinstance(victim_message, str):
             victim_message = eval("mavutil.mavlink.MAVLINK_MSG_ID_%s" % victim_message)
@@ -11269,14 +10319,6 @@ Also, ignores heartbeats not from our target system'''
         self.context_set_message_rate_hz('VFR_HUD', original_rate*2, run_cmd=self.run_cmd_int)
         if abs(original_rate*2 - round(self.get_message_rate_hz("VFR_HUD", run_cmd=self.run_cmd_int))) > 1:
             raise NotAchievedException("Did not set rate")
-
-        # Try setting a rate well beyond SCHED_LOOP_RATE
-        self.run_cmd(
-            mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL,
-            p1=mavutil.mavlink.MAVLINK_MSG_ID_VFR_HUD,
-            p2=self.rate_to_interval_us(800),
-            want_result=mavutil.mavlink.MAV_RESULT_DENIED,
-        )
 
         self.start_subtest("Use REQUEST_MESSAGE via COMMAND_INT")
         # 148 is AUTOPILOT_VERSION:
@@ -11392,17 +10434,13 @@ Also, ignores heartbeats not from our target system'''
             mav=mav,
         )
 
-    def poll_message(self, message_id, timeout=10, quiet=False, mav=None, target_sysid=None, target_compid=None):
+    def poll_message(self, message_id, timeout=10, quiet=False, mav=None):
         if mav is None:
             mav = self.mav
-        if target_sysid is None:
-            target_sysid = self.sysid_thismav()
-        if target_compid is None:
-            target_compid = 1
         if isinstance(message_id, str):
             message_id = eval("mavutil.mavlink.MAVLINK_MSG_ID_%s" % message_id)
         tstart = self.get_sim_time() # required for timeout in run_cmd_get_ack to work
-        self.send_poll_message(message_id, quiet=quiet, mav=mav, target_sysid=target_sysid, target_compid=target_compid)
+        self.send_poll_message(message_id, quiet=quiet, mav=mav)
         self.run_cmd_get_ack(
             mavutil.mavlink.MAV_CMD_REQUEST_MESSAGE,
             mavutil.mavlink.MAV_RESULT_ACCEPTED,
@@ -11420,9 +10458,6 @@ Also, ignores heartbeats not from our target system'''
             if m is None:
                 continue
             if m.id != message_id:
-                continue
-            if (m.get_srcSystem() != target_sysid or
-                    m.get_srcComponent() != target_compid):
                 continue
             return m
 
@@ -11596,14 +10631,14 @@ Also, ignores heartbeats not from our target system'''
         # non strict string matching because of catching text issue....
         self.context_collect('STATUSTEXT')
         self.set_rc(9, 1000)
-        self.wait_text("Gripper load releas(ed|ing)", regex=True, check_context=True)
+        self.wait_text("Gripper load releas", check_context=True)
         self.progress("Grabbing load")
         self.set_rc(9, 2000)
         self.wait_text("Gripper load grabb", check_context=True)
         self.context_clear_collection('STATUSTEXT')
         self.progress("Releasing load")
         self.set_rc(9, 1000)
-        self.wait_text("Gripper load releas(ed|ing)", regex=True, check_context=True)
+        self.wait_text("Gripper load releas", check_context=True)
         self.progress("Grabbing load")
         self.set_rc(9, 2000)
         self.wait_text("Gripper load grabb", check_context=True)
@@ -11616,7 +10651,7 @@ Also, ignores heartbeats not from our target system'''
             p1=1,
             p2=mavutil.mavlink.GRIPPER_ACTION_RELEASE
         )
-        self.wait_text("Gripper load releas(ed|ing)", check_context=True, regex=True)
+        self.wait_text("Gripper load releas", check_context=True)
         self.progress("Grabbing load")
         self.run_cmd(
             mavutil.mavlink.MAV_CMD_DO_GRIPPER,
@@ -11632,7 +10667,7 @@ Also, ignores heartbeats not from our target system'''
             p1=1,
             p2=mavutil.mavlink.GRIPPER_ACTION_RELEASE
         )
-        self.wait_text("Gripper load releas(ed|ing)", regex=True, check_context=True)
+        self.wait_text("Gripper load releas", check_context=True)
 
         self.progress("Grabbing load")
         self.run_cmd_int(
@@ -11680,7 +10715,6 @@ Also, ignores heartbeats not from our target system'''
         die if the data is not available - but
         self.terrain_in_offline_mode can be set to true in the
         constructor to change this behaviour
-        this should be called at the very top of your test context!
         '''
 
         def check_terrain_requests(mav, m):
@@ -11744,7 +10778,7 @@ Also, ignores heartbeats not from our target system'''
         # Disable heading and yaw test on rover type
 
         if self.is_rover():
-            test_alt = True
+            test_alt = False
             test_heading = False
             test_yaw_rate = False
         else:
@@ -11805,16 +10839,6 @@ Also, ignores heartbeats not from our target system'''
                 0,  # yawrate
             )
 
-        def testpos(self, targetpos: mavutil.location, test_alt: bool, frame_name: str, frame):
-            send_target_position(targetpos.lat, targetpos.lng, to_alt_frame(targetpos.alt, frame_name), frame)
-            self.wait_location(
-                targetpos,
-                accuracy=wp_accuracy,
-                timeout=timeout,
-                height_accuracy=(2 if test_alt else None),
-                minimum_duration=2,
-            )
-
         for frame in MAV_FRAMES_TO_TEST:
             frame_name = mavutil.mavlink.enums["MAV_FRAME"][frame].name
             self.start_subtest("Testing Set Position in %s" % frame_name)
@@ -11822,28 +10846,40 @@ Also, ignores heartbeats not from our target system'''
             targetpos.lat += 0.0001
             if test_alt:
                 targetpos.alt += 5
-            testpos(self, targetpos, test_alt, frame_name, frame)
+            send_target_position(targetpos.lat, targetpos.lng, to_alt_frame(targetpos.alt, frame_name), frame)
+            self.wait_location(targetpos, accuracy=wp_accuracy, timeout=timeout,
+                               target_altitude=(targetpos.alt if test_alt else None),
+                               height_accuracy=2, minimum_duration=2)
 
             self.start_subtest("Changing Longitude")
             targetpos.lng += 0.0001
             if test_alt:
                 targetpos.alt -= 5
-            testpos(self, targetpos, test_alt, frame_name, frame)
+            send_target_position(targetpos.lat, targetpos.lng, to_alt_frame(targetpos.alt, frame_name), frame)
+            self.wait_location(targetpos, accuracy=wp_accuracy, timeout=timeout,
+                               target_altitude=(targetpos.alt if test_alt else None),
+                               height_accuracy=2, minimum_duration=2)
 
             self.start_subtest("Revert Latitude")
             targetpos.lat -= 0.0001
             if test_alt:
                 targetpos.alt += 5
-            testpos(self, targetpos, test_alt, frame_name, frame)
+            send_target_position(targetpos.lat, targetpos.lng, to_alt_frame(targetpos.alt, frame_name), frame)
+            self.wait_location(targetpos, accuracy=wp_accuracy, timeout=timeout,
+                               target_altitude=(targetpos.alt if test_alt else None),
+                               height_accuracy=2, minimum_duration=2)
 
             self.start_subtest("Revert Longitude")
             targetpos.lng -= 0.0001
             if test_alt:
                 targetpos.alt -= 5
-            testpos(self, targetpos, test_alt, frame_name, frame)
+            send_target_position(targetpos.lat, targetpos.lng, to_alt_frame(targetpos.alt, frame_name), frame)
+            self.wait_location(targetpos, accuracy=wp_accuracy, timeout=timeout,
+                               target_altitude=(targetpos.alt if test_alt else None),
+                               height_accuracy=2, minimum_duration=2)
 
             if test_heading:
-                self.start_subtest("Testing Yaw targeting in %s" % frame_name)
+                self.start_subtest("Testing Yaw targetting in %s" % frame_name)
                 self.progress("Changing Latitude and Heading")
                 targetpos.lat += 0.0001
                 if test_alt:
@@ -11868,13 +10904,9 @@ Also, ignores heartbeats not from our target system'''
                     math.radians(42),  # yaw
                     0,  # yawrate
                 )
-                self.wait_location(
-                    targetpos,
-                    accuracy=wp_accuracy,
-                    timeout=timeout,
-                    height_accuracy=(2 if test_alt else None),
-                    minimum_duration=2,
-                )
+                self.wait_location(targetpos, accuracy=wp_accuracy, timeout=timeout,
+                                   target_altitude=(targetpos.alt if test_alt else None),
+                                   height_accuracy=2, minimum_duration=2)
                 self.wait_heading(42, minimum_duration=5, timeout=timeout)
 
                 self.start_subtest("Revert Latitude and Heading")
@@ -11901,17 +10933,13 @@ Also, ignores heartbeats not from our target system'''
                     math.radians(0),  # yaw
                     0,  # yawrate
                 )
-                self.wait_location(
-                    targetpos,
-                    accuracy=wp_accuracy,
-                    timeout=timeout,
-                    height_accuracy=(2 if test_alt else None),
-                    minimum_duration=2,
-                )
+                self.wait_location(targetpos, accuracy=wp_accuracy, timeout=timeout,
+                                   target_altitude=(targetpos.alt if test_alt else None),
+                                   height_accuracy=2, minimum_duration=2)
                 self.wait_heading(0, minimum_duration=5, timeout=timeout)
 
             if test_yaw_rate:
-                self.start_subtest("Testing Yaw Rate targeting in %s" % frame_name)
+                self.start_subtest("Testing Yaw Rate targetting in %s" % frame_name)
 
                 def send_yaw_rate(rate, target=None):
                     self.mav.mav.set_position_target_global_int_send(
@@ -11943,12 +10971,9 @@ Also, ignores heartbeats not from our target system'''
                 self.wait_yaw_speed(target_rate, timeout=timeout,
                                     called_function=lambda plop, empty: send_yaw_rate(
                                         target_rate, None), minimum_duration=5)
-                self.wait_location(
-                    targetpos,
-                    accuracy=wp_accuracy,
-                    timeout=timeout,
-                    height_accuracy=(2 if test_alt else None),
-                )
+                self.wait_location(targetpos, accuracy=wp_accuracy, timeout=timeout,
+                                   target_altitude=(targetpos.alt if test_alt else None),
+                                   height_accuracy=2)
 
                 self.start_subtest("Revert Latitude and invert Yaw rate")
                 target_rate = -1.0
@@ -11958,12 +10983,9 @@ Also, ignores heartbeats not from our target system'''
                 self.wait_yaw_speed(target_rate, timeout=timeout,
                                     called_function=lambda plop, empty: send_yaw_rate(
                                         target_rate, None), minimum_duration=5)
-                self.wait_location(
-                    targetpos,
-                    accuracy=wp_accuracy,
-                    timeout=timeout,
-                    height_accuracy=(2 if test_alt else None),
-                )
+                self.wait_location(targetpos, accuracy=wp_accuracy, timeout=timeout,
+                                   target_altitude=(targetpos.alt if test_alt else None),
+                                   height_accuracy=2)
                 self.start_subtest("Changing Yaw rate to zero")
                 target_rate = 0.0
                 self.wait_yaw_speed(target_rate, timeout=timeout,
@@ -12174,7 +11196,7 @@ Also, ignores heartbeats not from our target system'''
             )
 
             if test_heading:
-                self.start_subtest("Testing Yaw targeting in %s" % frame_name)
+                self.start_subtest("Testing Yaw targetting in %s" % frame_name)
 
                 def send_yaw_target(yaw, mav_frame):
                     self.mav.mav.set_position_target_global_int_send(
@@ -12271,7 +11293,7 @@ Also, ignores heartbeats not from our target system'''
                 )
 
             if test_yaw_rate:
-                self.start_subtest("Testing Yaw Rate targeting in %s" % frame_name)
+                self.start_subtest("Testing Yaw Rate targetting in %s" % frame_name)
 
                 def send_yaw_rate(rate, mav_frame):
                     self.mav.mav.set_position_target_global_int_send(
@@ -12440,19 +11462,26 @@ Also, ignores heartbeats not from our target system'''
         '''return mode vehicle should start in with default RC inputs set'''
         return None
 
-    def upload_fences_from_locations(self, fences, target_system=1, target_component=1):
+    def upload_fences_from_locations(self,
+                                     vertex_type,
+                                     list_of_list_of_locs,
+                                     target_system=1,
+                                     target_component=1):
         seq = 0
         items = []
-
-        for (vertex_type, locs) in fences:
+        for locs in list_of_list_of_locs:
             if isinstance(locs, dict):
                 # circular fence
+                if vertex_type == mavutil.mavlink.MAV_CMD_NAV_FENCE_POLYGON_VERTEX_EXCLUSION:
+                    v = mavutil.mavlink.MAV_CMD_NAV_FENCE_CIRCLE_EXCLUSION
+                else:
+                    v = mavutil.mavlink.MAV_CMD_NAV_FENCE_CIRCLE_INCLUSION
                 item = self.mav.mav.mission_item_int_encode(
                     target_system,
                     target_component,
                     seq, # seq
                     mavutil.mavlink.MAV_FRAME_GLOBAL,
-                    vertex_type,
+                    v,
                     0, # current
                     0, # autocontinue
                     locs["radius"], # p1
@@ -12516,7 +11545,7 @@ one specified in the vehicle constructor)'''
 
     def wait_for_mode_switch_poll(self):
         '''look for a transition from boot-up-mode (e.g. the flightmode
-specified in Copter's constructor) to the one specified by the mode
+specificied in Copter's constructor) to the one specified by the mode
 switch value'''
         want = self.initial_mode_switch_mode()
         if want is None:
@@ -12561,10 +11590,6 @@ switch value'''
             mavproxy.expect("Unloaded module log")
         self.stop_mavproxy(mavproxy)
         return num_log
-
-    def current_onboard_log_number(self):
-        logs = self.download_full_log_list(print_logs=False)
-        return sorted(logs.keys())[-1]
 
     def current_onboard_log_filepath(self):
         '''return filepath to currently open dataflash log.  We assume that's
@@ -12632,28 +11657,7 @@ switch value'''
             self.rc_thread_should_quit = True
             self.rc_thread.join()
             self.rc_thread = None
-
-        if self.mav is not None:
-            self.mav.close()
-            self.mav = None
-
-        self.stop_SITL()
-
-        valgrind_log = util.valgrind_log_filepath(binary=self.binary,
-                                                  model=self.frame)
-        files = glob.glob("*" + valgrind_log)
-        valgrind_failed = False
-        for valgrind_log in files:
-            os.chmod(valgrind_log, 0o644)
-            if os.path.getsize(valgrind_log) > 0:
-                target = self.buildlogs_path("%s-%s" % (
-                    self.log_name(),
-                    os.path.basename(valgrind_log)))
-                self.progress("Valgrind log: moving %s to %s" % (valgrind_log, target))
-                shutil.move(valgrind_log, target)
-                valgrind_failed = True
-        if valgrind_failed:
-            result_list.append(ValgrindFailedResult())
+        self.close()
 
         return result_list
 
@@ -12679,7 +11683,6 @@ switch value'''
         expected_count = 0
         seen_ids = {}
         self.progress("Downloading parameters")
-        debug = False
         while True:
             now = self.get_sim_time_cached()
             if not start_done or now - last_parameter_received > 10:
@@ -12690,7 +11693,6 @@ switch value'''
                 elif attempt_count != 0:
                     self.progress("Download failed; retrying")
                     self.delay_sim_time(1)
-                    debug = True
                 self.drain_mav()
                 self.mav.mav.param_request_list_send(target_system, target_component)
                 attempt_count += 1
@@ -12705,8 +11707,8 @@ switch value'''
             if m.param_index == 65535:
                 self.progress("volunteered parameter: %s" % str(m))
                 continue
-            if debug:
-                self.progress("  received id=%4u param_count=%4u %s=%f" %
+            if False:
+                self.progress("  received (%4u/%4u %s=%f" %
                               (m.param_index, m.param_count, m.param_id, m.param_value))
             if m.param_index >= m.param_count:
                 raise ValueError("parameter index (%u) gte parameter count (%u)" %
@@ -12813,7 +11815,7 @@ switch value'''
     def test_parameter_checks_poscontrol(self, param_prefix):
         self.wait_ready_to_arm()
         self.context_push()
-        self.set_parameter("%s_NE_POS_P" % param_prefix, -1)
+        self.set_parameter("%s_POSXY_P" % param_prefix, -1)
         self.run_cmd(
             mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM,
             p1=1,  # ARM
@@ -12835,7 +11837,7 @@ switch value'''
             mav = self.mav
         m = mav.recv_match(type=message, blocking=True, timeout=timeout)
         if m is not None:
-            raise PreconditionFailedException("Receiving %s messages" % message)
+            raise PreconditionFailedException("Receiving %s messags" % message)
 
     def PIDTuning(self):
         '''Test PID Tuning'''
@@ -12856,7 +11858,7 @@ switch value'''
                 self.assert_no_capability(mavutil.mavlink.MAV_PROTOCOL_CAPABILITY_FLIGHT_TERMINATION)
             self.set_parameters({
                 "AFS_ENABLE": 1,
-                "MAV_GCS_SYSID": self.mav.source_system,
+                "SYSID_MYGCS": self.mav.source_system,
             })
             self.drain_mav()
             self.assert_capability(mavutil.mavlink.MAV_PROTOCOL_CAPABILITY_FLIGHT_TERMINATION)
@@ -12899,7 +11901,7 @@ switch value'''
             self.context_collect("STATUSTEXT")
             self.set_parameters({
                 "AFS_MAX_GPS_LOSS": 1,
-                "SIM_GPS1_ENABLE": 0,
+                "SIM_GPS_DISABLE": 1,
             })
             self.wait_statustext("AFS State: GPS_LOSS", check_context=True)
             self.context_pop()
@@ -12926,28 +11928,6 @@ switch value'''
         if ex is not None:
             raise ex
 
-    def AdvancedFailsafeBadBaro(self):
-        '''ensure GPS can be used as a fallback in case of baro dying'''
-        self.set_parameters({
-            "AFS_ENABLE": 1,
-            "MAV_GCS_SYSID": self.mav.source_system,
-            "AFS_AMSL_LIMIT": 1000,
-            "AFS_QNH_PRESSURE": 1000,
-            "AFS_AMSL_ERR_GPS": 10,
-        })
-        self.wait_ready_to_arm()
-        self.start_subtest("Ensuring breaking baros doesn't terminate")
-        self.set_parameters({
-            "SIM_BARO_DISABLE": 1,
-            "SIM_BAR2_DISABLE": 1,
-        })
-        self.delay_sim_time(10)
-        self.start_subtest("Ensuring breaking GPS does now terminate")
-        self.set_parameters({
-            "SIM_GPS1_ENABLE": 0,
-        })
-        self.wait_statustext("Terminating due to fence breach")
-
     def drain_mav_seconds(self, seconds):
         tstart = self.get_sim_time_cached()
         while self.get_sim_time_cached() - tstart < seconds:
@@ -12971,7 +11951,7 @@ switch value'''
     def NMEAOutput(self):
         '''Test AHRS NMEA Output can be read by out NMEA GPS'''
         self.set_parameter("SERIAL5_PROTOCOL", 20) # serial5 is NMEA output
-        self.set_parameter("GPS2_TYPE", 5) # GPS2 is NMEA
+        self.set_parameter("GPS_TYPE2", 5) # GPS2 is NMEA
         port = self.spare_network_port()
         self.customise_SITL_commandline([
             "--serial4=tcp:%u" % port, # GPS2 is NMEA....
@@ -12979,7 +11959,10 @@ switch value'''
         ])
         self.do_timesync_roundtrip()
         self.wait_gps_fix_type_gte(3)
-        gps1 = self.assert_receive_message("GPS_RAW_INT", timeout=10, verbose=True)
+        gps1 = self.mav.recv_match(type="GPS_RAW_INT", blocking=True, timeout=10)
+        self.progress("gps1=(%s)" % str(gps1))
+        if gps1 is None:
+            raise NotAchievedException("Did not receive GPS_RAW_INT")
         tstart = self.get_sim_time()
         while True:
             now = self.get_sim_time_cached()
@@ -13150,100 +12133,12 @@ switch value'''
             self.customise_SITL_commandline([
                 "--home", "%s,%s,%s,%s" % (HOME.lat, HOME.lng, HOME.alt, heading)
             ])
-            for ahrs_type in [0, 2, 3, 11]:
+            for ahrs_type in [0, 2, 3]:
                 self.start_subsubtest("Testing AHRS_TYPE=%u" % ahrs_type)
                 self.context_push()
-
-                # Special setup for ExternalAHRS (type 11)
-                if ahrs_type == 11:
-                    # Test all simulated ExternalAHRS backends
-                    external_ahrs_configs = [
-                        {
-                            "name": "VectorNav",
-                            "device": "VectorNav",
-                            "eahrs_type": 1,
-                        },
-                        {
-                            "name": "MicroStrain5",
-                            "device": "MicroStrain5",
-                            "eahrs_type": 2,
-                        },
-                        {
-                            "name": "InertialLabs",
-                            "device": "ILabs",
-                            "eahrs_type": 5,
-                        },
-                        {
-                            "name": "MicroStrain7",
-                            "device": "MicroStrain7",
-                            "eahrs_type": 7,
-                        },
-                    ]
-
-                    for config in external_ahrs_configs:
-                        self.start_subsubtest("Testing ExternalAHRS backend: %s" % config["name"])
-                        self.context_push()
-
-                        self.customise_SITL_commandline([
-                            "--serial4=sim:%s" % config["device"],
-                        ])
-                        self.set_parameters({
-                            "EAHRS_TYPE": config["eahrs_type"],
-                            "SERIAL4_PROTOCOL": 36,  # ExternalAHRS protocol
-                            "SERIAL4_BAUD": 230400,
-                            "GPS1_TYPE": 21,  # External AHRS
-                            "AHRS_EKF_TYPE": ahrs_type,
-                            "INS_GYR_CAL": 1,
-                            "EAHRS_SENSORS": 0xD,  # GPS|BARO|COMPASS (exclude IMU)
-                        })
-                        self.reboot_sitl()
-                        self.delay_sim_time(5)
-                        self.progress("Running accelcal")
-                        self.run_cmd(
-                            mavutil.mavlink.MAV_CMD_PREFLIGHT_CALIBRATION,
-                            p5=4,
-                            timeout=5,
-                        )
-                        self.wait_prearm_sys_status_healthy(timeout=120)
-
-                        for (r, p) in [(0, 0), (9, 0), (2, -6), (10, 10)]:
-                            self.set_parameters({
-                                'AHRS_TRIM_X': math.radians(r),
-                                'AHRS_TRIM_Y': math.radians(p),
-                                "SIM_ACC_TRIM_X": math.radians(r),
-                                "SIM_ACC_TRIM_Y": math.radians(p),
-                            })
-                            self.reboot_sitl()
-                            self.context_set_message_rate_hz(mavutil.mavlink.MAVLINK_MSG_ID_SIM_STATE, 10)
-                            att_desroll = 0
-                            att_despitch = 0
-                            if ahrs_type == 11:
-                                # this is very nasty compatibility
-                                # code for the fact our rotations are
-                                # incorrect for ExternalAHRS eulers
-                                # and rotation matrix!  It is here to
-                                # ensure behaviour is preserved until
-                                # we can fix the bug!  Search for
-                                # "note that this is suspect" to find
-                                # the problem code.
-                                att_desroll = -r
-                                att_despitch = -p
-                            self.wait_attitude(desroll=att_desroll, despitch=att_despitch, timeout=120, tolerance=1.5)
-                            if ahrs_type != 0:
-                                self.wait_attitude(desroll=0, despitch=0, message_type='AHRS2', tolerance=1, timeout=120)
-                            self.wait_attitude_quaternion(desroll=0, despitch=0, tolerance=1, timeout=120)
-                            self.wait_attitude(desroll=0, despitch=0, message_type='SIM_STATE', tolerance=1, timeout=120)
-
-                        self.context_pop()
-                        self.reboot_sitl()
-
-                    # Skip the normal test loop for ahrs_type 11 since we already tested it above
-                    self.context_pop()
-                    continue
-                else:
-                    self.set_parameter("AHRS_EKF_TYPE", ahrs_type)
-                    self.reboot_sitl()
-                self.wait_prearm_sys_status_healthy(timeout=120)
+                self.set_parameter("AHRS_EKF_TYPE", ahrs_type)
+                self.reboot_sitl()
+                self.wait_prearm_sys_status_healthy()
                 for (r, p) in [(0, 0), (9, 0), (2, -6), (10, 10)]:
                     self.set_parameters({
                         'AHRS_TRIM_X': math.radians(r),
@@ -13251,14 +12146,10 @@ switch value'''
                         "SIM_ACC_TRIM_X": math.radians(r),
                         "SIM_ACC_TRIM_Y": math.radians(p),
                     })
-                    self.reboot_sitl()
-                    self.context_set_message_rate_hz(mavutil.mavlink.MAVLINK_MSG_ID_SIM_STATE, 10)
                     self.wait_attitude(desroll=0, despitch=0, timeout=120, tolerance=1.5)
-                    self.wait_attitude(desroll=0, despitch=0, timeout=120, tolerance=1.5, message_type='SIM_STATE')
                     if ahrs_type != 0:  # we don't get secondary msgs while DCM is primary
                         self.wait_attitude(desroll=0, despitch=0, message_type='AHRS2', tolerance=1, timeout=120)
                     self.wait_attitude_quaternion(desroll=0, despitch=0, tolerance=1, timeout=120)
-                    self.wait_attitude_quaternion(desroll=0, despitch=0, tolerance=1, timeout=120, message_type='SIM_STATE')
 
                 self.context_pop()
                 self.reboot_sitl()
@@ -13280,20 +12171,29 @@ switch value'''
         btn = 4
         pin = 3
         self.set_parameter("BTN_PIN%u" % btn, pin, verbose=True)
-        m = self.assert_not_receive_message('BUTTON_CHANGE')
+        m = self.mav.recv_match(type='BUTTON_CHANGE', blocking=True, timeout=1)
+        self.progress("### m: %s" % str(m))
+        if m is not None:
+            # should not get a button-changed event here.  The pins
+            # are simulated pull-down
+            raise NotAchievedException("Received BUTTON_CHANGE event")
         mask = 1 << pin
         self.set_parameter("SIM_PIN_MASK", mask)
-        m = self.assert_receive_message('BUTTON_CHANGE', verbose=True)
+        m = self.assert_receive_message('BUTTON_CHANGE', timeout=1, verbose=True)
         if not (m.state & mask):
             raise NotAchievedException("Bit not set in mask (got=%u want=%u)" % (m.state, mask))
-        m2 = self.assert_receive_message('BUTTON_CHANGE', timeout=10)
+        m2 = self.mav.recv_match(type='BUTTON_CHANGE', blocking=True, timeout=10)
+        if m2 is None:
+            raise NotAchievedException("Did not get repeat message")
         self.progress("### m2: %s" % str(m2))
         # wait for messages to stop coming:
         self.drain_mav_seconds(15)
 
         new_mask = 0
         self.send_set_parameter("SIM_PIN_MASK", new_mask, verbose=True)
-        m3 = self.assert_receive_message('BUTTON_CHANGE')
+        m3 = self.mav.recv_match(type='BUTTON_CHANGE', blocking=True, timeout=1)
+        if m3 is None:
+            raise NotAchievedException("Did not get 'off' message")
         self.progress("### m3: %s" % str(m3))
 
         if m.last_change_ms == m3.last_change_ms:
@@ -13387,10 +12287,16 @@ switch value'''
     def tf_validate_gps(self, value): # shared by proto 4 and proto 10
         self.progress("validating gps (0x%02x)" % value)
         lat = value
-        gri = self.assert_receive_message('GPS_RAW_INT')
-        gri_lat = self.tf_encode_gps_latitude(gri.lat)
-        self.progress("GLOBAL_POSITION_INT lat==%f frsky==%f" % (gri_lat, lat))
-        if gri_lat == lat:
+        gpi = self.mav.recv_match(
+            type='GLOBAL_POSITION_INT',
+            blocking=True,
+            timeout=1
+        )
+        if gpi is None:
+            raise NotAchievedException("Did not get GLOBAL_POSITION_INT message")
+        gpi_lat = self.tf_encode_gps_latitude(gpi.lat)
+        self.progress("GLOBAL_POSITION_INT lat==%f frsky==%f" % (gpi_lat, lat))
+        if gpi_lat == lat:
             return True
         return False
 
@@ -13466,7 +12372,13 @@ switch value'''
         roll = (min(self.bit_extract(value, 0, 11), 1800) - 900) * 0.2 # roll [0,1800] ==> [-180,180]
         pitch = (min(self.bit_extract(value, 11, 10), 900) - 450) * 0.2 # pitch [0,900] ==> [-90,90]
 #        rng_cm = self.bit_extract(value, 22, 10) * (10 ^ self.bit_extract(value, 21, 1)) # cm
-        atti = self.assert_receive_message('ATTITUDE')
+        atti = self.mav.recv_match(
+            type='ATTITUDE',
+            blocking=True,
+            timeout=1
+        )
+        if atti is None:
+            raise NotAchievedException("Did not get ATTITUDE message")
         atti_roll = round(atti.roll)
         self.progress("ATTITUDE roll==%f frsky==%f" % (atti_roll, roll))
         if abs(atti_roll - roll) >= 5:
@@ -13483,7 +12395,13 @@ switch value'''
 #        home_dist_m = self.bit_extract(value,2,10) * (10^self.bit_extract(value,0,2))
         home_alt_dm = self.bit_extract(value, 14, 10) * (10 ^ self.bit_extract(value, 12, 2)) * 0.1 * (self.bit_extract(value, 24, 1) == 1 and -1 or 1)  # noqa
         # home_angle_d = self.bit_extract(value, 25,  7) * 3
-        gpi = self.assert_receive_message('GLOBAL_POSITION_INT')
+        gpi = self.mav.recv_match(
+            type='GLOBAL_POSITION_INT',
+            blocking=True,
+            timeout=1
+        )
+        if gpi is None:
+            raise NotAchievedException("Did not get GLOBAL_POSITION_INT message")
         gpi_relative_alt_dm = gpi.relative_alt/100.0
         self.progress("GLOBAL_POSITION_INT rel_alt==%fm frsky_home_alt==%fm" % (gpi_relative_alt_dm, home_alt_dm))
         if abs(gpi_relative_alt_dm - home_alt_dm) < 10:
@@ -13497,7 +12415,13 @@ switch value'''
         gps_status = self.bit_extract(value, 4, 2) + self.bit_extract(value, 14, 2)
 #        gps_hdop = self.bit_extract(value, 7, 7) * (10 ^ self.bit_extract(value, 6, 1)) # dm
 #        gps_alt = self.bit_extract(value, 24, 7) * (10 ^ self.bit_extract(value, 22, 2)) * (self.bit_extract(value, 31, 1) == 1 and -1 or 1) # dm  # noqa
-        gri = self.assert_receive_message('GPS_RAW_INT')
+        gri = self.mav.recv_match(
+            type='GPS_RAW_INT',
+            blocking=True,
+            timeout=1
+        )
+        if gri is None:
+            raise NotAchievedException("Did not get GPS_RAW_INT message")
         gri_status = gri.fix_type
         self.progress("GPS_RAW_INT fix_type==%f frsky==%f" % (gri_status, gps_status))
         if gps_status == gri_status:
@@ -13532,11 +12456,14 @@ switch value'''
         # current = self.bit_extract(value, 10, 7) * (10 ^ self.bit_extract(value, 9, 1))
         # mah = self.bit_extract(value, 17, 15)
         voltage = value * 0.1
-        batt = self.assert_receive_message(
-            'BATTERY_STATUS',
+        batt = self.mav.recv_match(
+            type='BATTERY_STATUS',
+            blocking=True,
             timeout=5,
             condition="BATTERY_STATUS.id==0"
         )
+        if batt is None:
+            raise NotAchievedException("Did not get BATTERY_STATUS message")
         battery_status_value = batt.voltages[0]*0.001
         self.progress("BATTERY_STATUS voltage==%f frsky==%f" % (battery_status_value, voltage))
         if abs(battery_status_value - voltage) > 0.1:
@@ -13563,7 +12490,13 @@ switch value'''
     def tfp_validate_rpm(self, value):
         self.progress("validating rpm (0x%02x)" % value)
         tf_rpm = self.bit_extract(value, 0, 16)
-        rpm = self.assert_receive_message(type='RPM', timeout=5)
+        rpm = self.mav.recv_match(
+            type='RPM',
+            blocking=True,
+            timeout=5
+        )
+        if rpm is None:
+            raise NotAchievedException("Did not get RPM message")
         rpm_value = round(rpm.rpm1 * 0.1)
         self.progress("RPM rpm==%f frsky==%f" % (rpm_value, tf_rpm))
         if rpm_value != tf_rpm:
@@ -13573,7 +12506,13 @@ switch value'''
     def tfp_validate_terrain(self, value):
         self.progress("validating terrain(0x%02x)" % value)
         alt_above_terrain_dm = self.bit_extract(value, 2, 10) * (10 ^ self.bit_extract(value, 0, 2)) * 0.1 * (self.bit_extract(value, 12, 1) == 1 and -1 or 1)  # noqa
-        terrain = self.assert_receive_message('TERRAIN_REPORT')
+        terrain = self.mav.recv_match(
+            type='TERRAIN_REPORT',
+            blocking=True,
+            timeout=1
+        )
+        if terrain is None:
+            raise NotAchievedException("Did not get TERRAIN_REPORT message")
         altitude_terrain_dm = round(terrain.current_height*10)
         self.progress("TERRAIN_REPORT terrain_alt==%fdm frsky_terrain_alt==%fdm" % (altitude_terrain_dm, alt_above_terrain_dm))
         if abs(altitude_terrain_dm - alt_above_terrain_dm) < 1:
@@ -13583,7 +12522,13 @@ switch value'''
     def tfp_validate_wind(self, value):
         self.progress("validating wind(0x%02x)" % value)
         speed_m = self.bit_extract(value, 8, 7) * (10 ^ self.bit_extract(value, 7, 1)) * 0.1 # speed in m/s
-        wind = self.assert_receive_message('WIND')
+        wind = self.mav.recv_match(
+            type='WIND',
+            blocking=True,
+            timeout=1
+        )
+        if wind is None:
+            raise NotAchievedException("Did not get WIND message")
         self.progress("WIND mav==%f frsky==%f" % (speed_m, wind.speed))
         if abs(speed_m - wind.speed) < 0.5:
             return True
@@ -13950,7 +12895,11 @@ switch value'''
     def tfs_validate_gps_alt(self, value):
         self.progress("validating gps altitude (0x%02x)" % value)
         alt_m = value * 0.01 # cm -> m
-        gpi = self.assert_receive_message('GLOBAL_POSITION_INT')
+        gpi = self.mav.recv_match(
+            type='GLOBAL_POSITION_INT',
+            blocking=True,
+            timeout=1
+        )
         if gpi is None:
             raise NotAchievedException("Did not get GLOBAL_POSITION_INT message")
         gpi_alt_m = round(gpi.alt * 0.001) # mm-> m
@@ -13962,7 +12911,11 @@ switch value'''
     def tfs_validate_baro_alt(self, value):
         self.progress("validating baro altitude (0x%02x)" % value)
         alt_m = value * 0.01 # cm -> m
-        gpi = self.assert_receive_message('GLOBAL_POSITION_INT')
+        gpi = self.mav.recv_match(
+            type='GLOBAL_POSITION_INT',
+            blocking=True,
+            timeout=1
+        )
         if gpi is None:
             raise NotAchievedException("Did not get GLOBAL_POSITION_INT message")
         gpi_alt_m = round(gpi.relative_alt * 0.001) # mm -> m
@@ -13974,7 +12927,13 @@ switch value'''
     def tfs_validate_gps_speed(self, value):
         self.progress("validating gps speed (0x%02x)" % value)
         speed_ms = value * 0.001 # mm/s -> m/s
-        vfr_hud = self.assert_receive_message('VFR_HUD')
+        vfr_hud = self.mav.recv_match(
+            type='VFR_HUD',
+            blocking=True,
+            timeout=1
+        )
+        if vfr_hud is None:
+            raise NotAchievedException("Did not get VFR_HUD message")
         vfr_hud_speed_ms = round(vfr_hud.groundspeed)
         self.progress("VFR_HUD groundspeed==%f frsky==%f" % (vfr_hud_speed_ms, speed_ms))
         if self.compare_number_percent(vfr_hud_speed_ms, speed_ms, 10):
@@ -13984,7 +12943,13 @@ switch value'''
     def tfs_validate_yaw(self, value):
         self.progress("validating yaw (0x%02x)" % value)
         yaw_deg = value * 0.01 # cd -> deg
-        vfr_hud = self.assert_receive_message('VFR_HUD')
+        vfr_hud = self.mav.recv_match(
+            type='VFR_HUD',
+            blocking=True,
+            timeout=1
+        )
+        if vfr_hud is None:
+            raise NotAchievedException("Did not get VFR_HUD message")
         vfr_hud_yaw_deg = round(vfr_hud.heading)
         self.progress("VFR_HUD heading==%f frsky==%f" % (vfr_hud_yaw_deg, yaw_deg))
         if self.compare_number_percent(vfr_hud_yaw_deg, yaw_deg, 10):
@@ -13994,7 +12959,13 @@ switch value'''
     def tfs_validate_vspeed(self, value):
         self.progress("validating vspeed (0x%02x)" % value)
         vspeed_ms = value * 0.01 # cm/s -> m/s
-        vfr_hud = self.assert_receive_message('VFR_HUD')
+        vfr_hud = self.mav.recv_match(
+            type='VFR_HUD',
+            blocking=True,
+            timeout=1
+        )
+        if vfr_hud is None:
+            raise NotAchievedException("Did not get VFR_HUD message")
         vfr_hud_vspeed_ms = round(vfr_hud.climb)
         self.progress("VFR_HUD climb==%f frsky==%f" % (vfr_hud_vspeed_ms, vspeed_ms))
         if self.compare_number_percent(vfr_hud_vspeed_ms, vspeed_ms, 10):
@@ -14004,13 +12975,16 @@ switch value'''
     def tfs_validate_battery1(self, value):
         self.progress("validating battery1 (0x%02x)" % value)
         voltage_v = value * 0.01 # cV -> V
-        batt = self.assert_receive_message(
-            'BATTERY_STATUS',
+        batt = self.mav.recv_match(
+            type='BATTERY_STATUS',
+            blocking=True,
             timeout=5,
             condition="BATTERY_STATUS.id==0"
         )
+        if batt is None:
+            raise NotAchievedException("Did not get BATTERY_STATUS message")
         battery_status_voltage_v = batt.voltages[0] * 0.001 # mV -> V
-        self.progress("BATTERY_STATUS voltage==%f frsky==%f" % (battery_status_voltage_v, voltage_v))
+        self.progress("BATTERY_STATUS volatge==%f frsky==%f" % (battery_status_voltage_v, voltage_v))
         if self.compare_number_percent(battery_status_voltage_v, voltage_v, 10):
             return True
         return False
@@ -14019,11 +12993,14 @@ switch value'''
         # test frsky current vs BATTERY_STATUS
         self.progress("validating battery1 (0x%02x)" % value)
         current_a = value * 0.1 # dA -> A
-        batt = self.assert_receive_message(
-            'BATTERY_STATUS',
+        batt = self.mav.recv_match(
+            type='BATTERY_STATUS',
+            blocking=True,
             timeout=5,
             condition="BATTERY_STATUS.id==0"
         )
+        if batt is None:
+            raise NotAchievedException("Did not get BATTERY_STATUS message")
         battery_status_current_a = batt.current_battery * 0.01 # cA -> A
         self.progress("BATTERY_STATUS current==%f frsky==%f" % (battery_status_current_a, current_a))
         if self.compare_number_percent(round(battery_status_current_a * 10), round(current_a * 10), 10):
@@ -14033,11 +13010,14 @@ switch value'''
     def tfs_validate_fuel(self, value):
         self.progress("validating fuel (0x%02x)" % value)
         fuel = value
-        batt = self.assert_receive_message(
-            'BATTERY_STATUS',
+        batt = self.mav.recv_match(
+            type='BATTERY_STATUS',
+            blocking=True,
             timeout=5,
             condition="BATTERY_STATUS.id==0"
         )
+        if batt is None:
+            raise NotAchievedException("Did not get BATTERY_STATUS message")
         battery_status_fuel = batt.battery_remaining
         self.progress("BATTERY_STATUS fuel==%f frsky==%f" % (battery_status_fuel, fuel))
         if self.compare_number_percent(battery_status_fuel, fuel, 10):
@@ -14057,7 +13037,13 @@ switch value'''
     def tfs_validate_tmp2(self, value):
         self.progress("validating tmp2 (0x%02x)" % value)
         tmp2 = value
-        gps_raw = self.assert_receive_message('GPS_RAW_INT')
+        gps_raw = self.mav.recv_match(
+            type='GPS_RAW_INT',
+            blocking=True,
+            timeout=1
+        )
+        if gps_raw is None:
+            raise NotAchievedException("Did not get GPS_RAW_INT message")
         gps_raw_tmp2 = gps_raw.satellites_visible*10 + gps_raw.fix_type
         self.progress("GPS_RAW_INT tmp2==%f frsky==%f" % (gps_raw_tmp2, tmp2))
         if gps_raw_tmp2 == tmp2:
@@ -14067,7 +13053,13 @@ switch value'''
     def tfs_validate_rpm(self, value):
         self.progress("validating rpm (0x%02x)" % value)
         tfs_rpm = value
-        rpm = self.assert_receive_message('RPM', timeout=5)
+        rpm = self.mav.recv_match(
+            type='RPM',
+            blocking=True,
+            timeout=5
+        )
+        if rpm is None:
+            raise NotAchievedException("Did not get RPM message")
         rpm_value = round(rpm.rpm1)
         self.progress("RPM rpm==%f frsky==%f" % (rpm_value, tfs_rpm))
         if rpm_value == tfs_rpm:
@@ -14096,11 +13088,8 @@ switch value'''
 
     def FRSkySPort(self):
         '''Test FrSky SPort mode'''
-        self.set_parameters({
-            "SERIAL5_PROTOCOL": 4, # serial5 is FRSky sport
-            "RPM1_TYPE": 10, # enable SITL RPM sensor
-            "GPS1_TYPE": 100,  # use simulated backend for consistent position
-        })
+        self.set_parameter("SERIAL5_PROTOCOL", 4) # serial5 is FRSky sport
+        self.set_parameter("RPM1_TYPE", 10) # enable SITL RPM sensor
         port = self.spare_network_port()
         self.customise_SITL_commandline([
             "--serial5=tcp:%u" % port # serial5 spews to localhost port
@@ -14180,7 +13169,7 @@ switch value'''
         ])
         frsky = FRSkyD(("127.0.0.1", port))
         self.wait_ready_to_arm()
-        m = self.assert_receive_message('GLOBAL_POSITION_INT')
+        m = self.assert_receive_message('GLOBAL_POSITION_INT', timeout=1)
         gpi_abs_alt = int((m.alt+500) / 1000) # mm -> m
 
         # grab a battery-remaining percentage
@@ -14189,7 +13178,7 @@ switch value'''
             p1=65535,   # battery mask
             p2=96,      # percentage
         )
-        m = self.assert_receive_message('BATTERY_STATUS')
+        m = self.assert_receive_message('BATTERY_STATUS', timeout=1)
         want_battery_remaining_pct = m.battery_remaining
 
         tstart = self.get_sim_time_cached()
@@ -14223,7 +13212,7 @@ switch value'''
         g = ltm.g()
         if g is None:
             return
-        m = self.assert_receive_message('GLOBAL_POSITION_INT')
+        m = self.mav.recv_match(type='GLOBAL_POSITION_INT', blocking=True)
         print("m: %s" % str(m))
 
         print("g.lat=%s m.lat=%s" % (str(g.lat()), str(m.lat)))
@@ -14244,7 +13233,7 @@ switch value'''
             return False
 
         print("sats: %s" % str(g.sats()))
-        m = self.assert_receive_message('GPS_RAW_INT')
+        m = self.mav.recv_match(type='GPS_RAW_INT', blocking=True)
         if m.satellites_visible != g.sats():
             return False
 
@@ -14342,7 +13331,7 @@ switch value'''
         ])
         devo = DEVO(("127.0.0.1", port))
         self.wait_ready_to_arm()
-        m = self.assert_receive_message('GLOBAL_POSITION_INT')
+        m = self.assert_receive_message('GLOBAL_POSITION_INT', timeout=1)
 
         tstart = self.get_sim_time_cached()
         while True:
@@ -14361,7 +13350,7 @@ switch value'''
             if frame is None:
                 continue
 
-            m = self.assert_receive_message('GLOBAL_POSITION_INT')
+            m = self.mav.recv_match(type='GLOBAL_POSITION_INT', blocking=True)
 
             loc = LocationInt(self.convertDmsToDdFormat(frame.lat()), self.convertDmsToDdFormat(frame.lon()), 0, 0)
 
@@ -14388,11 +13377,14 @@ switch value'''
                 continue
 
             # we match the received voltage with the voltage of primary instance
-            batt = self.assert_receive_message(
-                'BATTERY_STATUS',
+            batt = self.mav.recv_match(
+                type='BATTERY_STATUS',
+                blocking=True,
                 timeout=5,
                 condition="BATTERY_STATUS.id==0"
             )
+            if batt is None:
+                raise NotAchievedException("Did not get BATTERY_STATUS message")
             volt = batt.voltages[0]*0.001
             print("received voltage:%s expected voltage:%s" % (str(frame.volt()*0.1), str(volt)))
             if abs(frame.volt()*0.1 - volt) > 0.1:
@@ -14486,17 +13478,6 @@ switch value'''
         # heading seemingly indefinitely.
         self.reboot_sitl()
 
-    def run_replay(self, filepath):
-        '''runs replay in filepath, returns filepath to Replay logfile'''
-        util.run_cmd(
-            ['build/sitl/tool/Replay', filepath],
-            directory=util.topdir(),
-            checkfail=True,
-            show=True,
-            output=True,
-        )
-        return self.current_onboard_log_filepath()
-
     def AHRS_ORIENTATION(self):
         '''test AHRS_ORIENTATION parameter works'''
         self.context_push()
@@ -14521,16 +13502,15 @@ switch value'''
         '''check each simulated GPS works'''
         self.reboot_sitl()
         orig = self.poll_home_position(timeout=60)
+        # (sim_gps_type, name, gps_type, detection name)
+        # if gps_type is None we auto-detect
         sim_gps = [
-            # (sim_gps_type, name, gps_type, detect_name, serial_protocol, detect_prefix)
-            # if gps_type is None we auto-detect
             # (0, "NONE"),
-            (1, "UBLOX", None, "u-blox", 5, 'probing'),
-            (5, "NMEA", 5, "NMEA", 5, 'probing'),
-            (6, "SBP", None, "SBP", 5, 'probing'),
-            (8, "NOVA", 15, "NOVA", 5, 'probing'),  # no attempt to auto-detect this in AP_GPS
-            (9, "SBP2", None, "SBP2", 5, 'probing'),
-            (10, "SBF", 10, 'SBF', 5, 'probing'),
+            (1, "UBLOX", None, "u-blox", 5, 'detected'),
+            (5, "NMEA", 5, "NMEA", 5, 'detected'),
+            (6, "SBP", None, "SBP", 5, 'detected'),
+            # (7, "SBP2", 9, "SBP2", 5),  # broken, "waiting for config data"
+            (8, "NOVA", 15, "NOVA", 5, 'detected'),  # no attempt to auto-detect this in AP_GPS
             (11, "GSOF", 11, "GSOF", 5, 'specified'), # no attempt to auto-detect this in AP_GPS
             (19, "MSP", 19, "MSP", 32, 'specified'),  # no attempt to auto-detect this in AP_GPS
             # (9, "FILE"),
@@ -14538,22 +13518,18 @@ switch value'''
         self.context_collect("STATUSTEXT")
         for (sim_gps_type, name, gps_type, detect_name, serial_protocol, detect_prefix) in sim_gps:
             self.start_subtest("Checking GPS type %s" % name)
-            self.set_parameter("SIM_GPS1_TYPE", sim_gps_type)
+            self.set_parameter("SIM_GPS_TYPE", sim_gps_type)
             self.set_parameter("SERIAL3_PROTOCOL", serial_protocol)
             if gps_type is None:
                 gps_type = 1  # auto-detect
-            self.set_parameter("GPS1_TYPE", gps_type)
+            self.set_parameter("GPS_TYPE", gps_type)
             self.context_clear_collection('STATUSTEXT')
             self.reboot_sitl()
-            if detect_prefix == "probing":
-                self.wait_statustext(f"probing for {detect_name}", check_context=True)
-            else:
-                self.wait_statustext(f"specified as {detect_name}", check_context=True)
-            self.wait_statustext(f"detected {detect_name}", check_context=True)
+            self.wait_statustext("%s as %s" % (detect_prefix, detect_name), check_context=True)
             n = self.poll_home_position(timeout=120)
             distance = self.get_distance_int(orig, n)
             if distance > 1:
-                raise NotAchievedException(f"gps type {name} misbehaving")
+                raise NotAchievedException("gps type %u misbehaving" % name)
 
     def assert_gps_satellite_count(self, messagename, count):
         m = self.assert_receive_message(messagename)
@@ -14561,78 +13537,14 @@ switch value'''
             raise NotAchievedException("Expected %u sats, got %u" %
                                        (count, m.satellites_visible))
 
-    def check_attitudes_match(self):
-        '''make sure ahrs2 and simstate and ATTTIUDE_QUATERNION all match'''
-
-        # these are ordered to bookend the list with timestamps (which
-        # both attitude messages have):
-        get_names = ['ATTITUDE', 'SIMSTATE', 'AHRS2', 'ATTITUDE_QUATERNION']
-        msgs = self.get_messages_frame(get_names)
-
-        for get_name in get_names:
-            self.progress("%s: %s" % (get_name, msgs[get_name]))
-
-        simstate = msgs['SIMSTATE']
-        attitude = msgs['ATTITUDE']
-        ahrs2 = msgs['AHRS2']
-        attitude_quaternion = msgs['ATTITUDE_QUATERNION']
-
-        # check ATTITUDE
-        want = math.degrees(simstate.roll)
-        got = math.degrees(attitude.roll)
-        if abs(mavextra.angle_diff(want, got)) > 20:
-            raise NotAchievedException("ATTITUDE.Roll looks bad (want=%f got=%f)" %
-                                       (want, got))
-        want = math.degrees(simstate.pitch)
-        got = math.degrees(attitude.pitch)
-        if abs(mavextra.angle_diff(want, got)) > 20:
-            raise NotAchievedException("ATTITUDE.Pitch looks bad (want=%f got=%f)" %
-                                       (want, got))
-
-        # check AHRS2
-        want = math.degrees(simstate.roll)
-        got = math.degrees(ahrs2.roll)
-        if abs(mavextra.angle_diff(want, got)) > 20:
-            raise NotAchievedException("AHRS2.Roll looks bad (want=%f got=%f)" %
-                                       (want, got))
-
-        want = math.degrees(simstate.pitch)
-        got = math.degrees(ahrs2.pitch)
-        if abs(mavextra.angle_diff(want, got)) > 20:
-            raise NotAchievedException("AHRS2.Pitch looks bad (want=%f got=%f)" %
-                                       (want, got))
-
-        # check ATTITUDE_QUATERNION
-        q = quaternion.Quaternion([
-            attitude_quaternion.q1,
-            attitude_quaternion.q2,
-            attitude_quaternion.q3,
-            attitude_quaternion.q4
-        ])
-        euler = q.euler
-        self.progress("attquat:%s q:%s euler:%s" % (
-            str(attitude_quaternion), q, euler))
-
-        want = math.degrees(simstate.roll)
-        got = math.degrees(euler[0])
-        if mavextra.angle_diff(want, got) > 20:
-            raise NotAchievedException("quat roll differs from attitude roll; want=%f got=%f" %
-                                       (want, got))
-
-        want = math.degrees(simstate.pitch)
-        got = math.degrees(euler[1])
-        if mavextra.angle_diff(want, got) > 20:
-            raise NotAchievedException("quat pitch differs from attitude pitch; want=%f got=%f" %
-                                       (want, got))
-
     def MultipleGPS(self):
         '''check ArduPilot behaviour across multiple GPS units'''
         self.assert_message_rate_hz('GPS2_RAW', 0)
 
-        # we start sending GPS2_TYPE - but it will never actually be
+        # we start sending GPS_TYPE2 - but it will never actually be
         # filled in as _port[1] is only filled in in AP_GPS::init()
         self.start_subtest("Get GPS2_RAW as soon as we're configured for a second GPS")
-        self.set_parameter("GPS2_TYPE", 1)
+        self.set_parameter("GPS_TYPE2", 1)
         self.assert_message_rate_hz('GPS2_RAW', 5)
 
         self.start_subtest("Ensure correct fix type when no connected GPS")
@@ -14643,15 +13555,15 @@ switch value'''
 
         self.start_subtest("Ensure detection when sim gps connected")
         self.set_parameter("SIM_GPS2_TYPE", 1)
-        self.set_parameter("SIM_GPS2_ENABLE", 1)
-        # a reboot is required after setting GPS2_TYPE.  We start
+        self.set_parameter("SIM_GPS2_DISABLE", 0)
+        # a reboot is required after setting GPS_TYPE2.  We start
         # sending GPS2_RAW out, once the parameter is set, but a
         # reboot is required because _port[1] is only set in
         # AP_GPS::init() at boot time, so it will never be detected.
         self.context_collect("STATUSTEXT")
         self.reboot_sitl()
-        self.wait_statustext("GPS 1: detected u-blox", check_context=True)
-        self.wait_statustext("GPS 2: detected u-blox", check_context=True)
+        self.wait_statustext("GPS 1: detected as u-blox", check_context=True)
+        self.wait_statustext("GPS 2: detected as u-blox", check_context=True)
         m = self.assert_receive_message("GPS2_RAW")
         self.progress(self.dump_message_verbose(m))
         # would be nice for it to take some time to get a fix....
@@ -14659,9 +13571,9 @@ switch value'''
             raise NotAchievedException("Incorrect fix type")
 
         self.start_subtest("Check parameters are per-GPS")
-        self.assert_parameter_value("SIM_GPS1_NUMSATS", 10)
+        self.assert_parameter_value("SIM_GPS_NUMSATS", 10)
         self.assert_gps_satellite_count("GPS_RAW_INT", 10)
-        self.set_parameter("SIM_GPS1_NUMSATS", 13)
+        self.set_parameter("SIM_GPS_NUMSATS", 13)
         self.assert_gps_satellite_count("GPS_RAW_INT", 13)
 
         self.assert_parameter_value("SIM_GPS2_NUMSATS", 10)
@@ -14689,7 +13601,7 @@ switch value'''
         if abs(gpi_alt - new_gpi_alt) > 100:
             raise NotAchievedException("alt moved unexpectedly")
         self.progress("Killing first GPS")
-        self.set_parameter("SIM_GPS1_ENABLE", 0)
+        self.set_parameter("SIM_GPS_DISABLE", 1)
         self.delay_sim_time(1)
         self.progress("Checking altitude now matches second GPS")
         m = self.assert_receive_message("GLOBAL_POSITION_INT")
@@ -14765,9 +13677,10 @@ switch value'''
 
     def write_content_to_filepath(self, content, filepath):
         '''write biunary content to filepath'''
-        if not isinstance(content, bytes):
-            raise NotAchievedException("Want bytes to write_content_to_filepath")
         with open(filepath, "wb") as f:
+            if sys.version_info.major >= 3:
+                if not isinstance(content, bytes):
+                    raise NotAchievedException("Want bytes to write_content_to_filepath")
             f.write(content)
             f.close()
 
@@ -14901,114 +13814,6 @@ SERIAL5_BAUD 128
         self._MotorTest(self.run_cmd, **kwargs)
         self._MotorTest(self.run_cmd_int, **kwargs)
 
-    def test_ibus_voltage(self, message):
-        batt = self.assert_receive_message(
-            'BATTERY_STATUS',
-            timeout=5,
-            condition="BATTERY_STATUS.id==0"
-        )
-        if batt is None:
-            raise NotAchievedException("Did not get BATTERY_STATUS message")
-        want = int(batt.voltages[0] * 0.1)
-
-        if want != message.get_sensor_value():
-            raise NotAchievedException("Bad voltage (want=%u got=%u)" %
-                                       (want, message.get_sensor_value()))
-        self.progress("iBus voltage OK")
-
-    def test_ibus_armed(self, message):
-        got = message.get_sensor_value()
-        want = 1 if self.armed() else 0
-        if got != want:
-            raise NotAchievedException("Expected armed %u got %u" %
-                                       (want, got))
-        self.progress("iBus armed OK")
-
-    def test_ibus_mode(self, message):
-        got = message.get_sensor_value()
-        want = self.mav.messages['HEARTBEAT'].custom_mode
-        if got != want:
-            raise NotAchievedException("Expected mode %u got %u" %
-                                       (want, got))
-        self.progress("iBus mode OK")
-
-    def test_ibus_get_response(self, ibus, timeout=5):
-        tstart = self.get_sim_time()
-        while True:
-            now = self.get_sim_time()
-            if now - tstart > timeout:
-                raise AutoTestTimeoutException("Failed to get ibus data")
-            packet = ibus.update()
-            if packet is not None:
-                return packet
-
-    def IBus(self):
-        '''test the IBus protocol'''
-        self.set_parameter("SERIAL5_PROTOCOL", 49)
-        self.customise_SITL_commandline([
-            "--serial5=tcp:6735" # serial5 spews to localhost:6735
-        ])
-        ibus = IBus(("127.0.0.1", 6735))
-        ibus.connect()
-
-        # expected_sensors should match the list created in AP_IBus_Telem
-        expected_sensors = {
-            # sensor id : (len, IBUS_MEAS_TYPE_*, test_function)
-            1: (2, 0x15, self.test_ibus_armed),
-            2: (2, 0x16, self.test_ibus_mode),
-            5: (2, 0x03, self.test_ibus_voltage),
-        }
-
-        for (sensor_addr, results) in expected_sensors.items():
-            # first make sure it is present:
-            request = IBusRequest_DISCOVER(sensor_addr)
-            ibus.port.sendall(request.for_wire())
-
-            packet = self.test_ibus_get_response(ibus)
-            if packet.address != sensor_addr:
-                raise ValueError("Unexpected sensor address %u" %
-                                 (packet.address,))
-
-            (expected_length, expected_type, validator) = results
-
-            self.progress("Getting sensor (%x) type" % (sensor_addr))
-            request = IBusRequest_GET_SENSOR_TYPE(sensor_addr)
-            ibus.port.sendall(request.for_wire())
-
-            packet = self.test_ibus_get_response(ibus)
-            if packet.address != sensor_addr:
-                raise ValueError("Unexpected sensor address %u" %
-                                 (packet.address,))
-
-            if packet.sensor_type != expected_type:
-                raise ValueError("Unexpected sensor type want=%u got=%u" %
-                                 (expected_type, packet.sensor_type))
-
-            if packet.sensor_length != expected_length:
-                raise ValueError("Unexpected sensor len want=%u got=%u" %
-                                 (expected_length, packet.sensor_length))
-
-            self.progress("Getting sensor (%x) value" % (sensor_addr))
-            request = IBusRequest_GET_SENSOR_VALUE(sensor_addr)
-            ibus.port.sendall(request.for_wire())
-
-            packet = self.test_ibus_get_response(ibus)
-            validator(packet)
-
-        # self.progress("Ensure we cover all sensors")
-        # for i in range(1, 17):  # zero is special
-        #     if i in expected_sensors:
-        #         continue
-        #     request = IBusRequest_DISCOVER(i)
-        #     ibus.port.sendall(request.for_wire())
-
-        #     try:
-        #         packet = self.test_ibus_get_response(ibus, timeout=1)
-        #     except AutoTestTimeoutException:
-        #         continue
-        #     self.progress("Received packet (%s)" % str(packet))
-        #     raise NotAchievedException("IBus sensor %u is untested" % i)
-
     def tests(self):
         return [
             self.PIDTuning,
@@ -15086,58 +13891,6 @@ SERIAL5_BAUD 128
             self.create_junit_report(step_name, results, skip_list)
 
         return len(self.fail_list) == 0
-
-    def wait_circling_point_with_radius(self, loc, want_radius, epsilon=5.0, min_circle_time=5, timeout=120, track_angle=True):
-        on_radius_start_heading = None
-        average_radius = 0.0
-        done_time = False
-        done_angle = False
-        tstart = self.get_sim_time()
-        circle_time_start = tstart
-        while True:
-            now = self.get_sim_time()
-            if now - tstart > timeout:
-                raise AutoTestTimeoutException("Did not get onto circle")
-            here = self.mav.location()
-            got_radius = self.get_distance(loc, here)
-            average_radius = 0.95*average_radius + 0.05*got_radius
-            on_radius = abs(got_radius - want_radius) < epsilon
-            m = self.assert_receive_message('VFR_HUD')
-            heading = m.heading
-            on_string = "off"
-            got_angle = ""
-            if on_radius_start_heading is not None:
-                got_angle = "%0.2f" % abs(on_radius_start_heading - heading) # FIXME
-                on_string = "on"
-
-            want_angle = 180 # we don't actually get this (angle-substraction issue.  But we get enough...
-            got_circle_time = self.get_sim_time() - circle_time_start
-            bits = [
-                f"wait-circling: got-r={got_radius:.2f} want-r={want_radius}",
-                f"avg-r={average_radius} {on_string}",
-                f"t={got_circle_time:0.2f}/{min_circle_time}",
-            ]
-            if track_angle:
-                bits.append(f"want-a={want_angle:0.1f} got-a={got_angle}")
-
-            self.progress(" ".join(bits))
-            if on_radius:
-                if on_radius_start_heading is None:
-                    on_radius_start_heading = heading
-                    average_radius = got_radius
-                    circle_time_start = now
-                    continue
-                if abs(on_radius_start_heading - heading) > want_angle: # FIXME
-                    done_angle = True
-                if got_circle_time > min_circle_time:
-                    done_time = True
-                if not track_angle:
-                    done_angle = True
-                if done_time and done_angle:
-                    return
-                continue
-            on_radius_start_heading = None
-            circle_time_start = now
 
     def create_junit_report(self, test_name: str, results: List[Result], skip_list: List[Tuple[Test, Dict[str, str]]]) -> None:
         """Generate Junit report from the autotest results"""
@@ -15235,8 +13988,6 @@ SERIAL5_BAUD 128
         sample_rate = 0
         counts = 0
         window = numpy.hanning(fft_len)
-        # The returned float array f contains the frequency bin centers in cycles per unit of the
-        # sample spacing (with zero at the start).
         freqmap = numpy.fft.rfftfreq(fft_len, 1.0 / messages[0].sample_rate_hz)
 
         # calculate NEBW constant
@@ -15276,12 +14027,8 @@ SERIAL5_BAUD 128
 
         return psd
 
-    def model_defaults_filepath(self, model, vehicleinfo_key=None):
-        if vehicleinfo_key is None:
-            vehicle = self.vehicleinfo_key()
-        else:
-            vehicle = vehicleinfo_key
-
+    def model_defaults_filepath(self, model):
+        vehicle = self.vehicleinfo_key()
         vinfo = vehicleinfo.VehicleInfo()
         defaults_filepath = vinfo.options[vehicle]["frames"][model]["default_params_filename"]
         if isinstance(defaults_filepath, str):
@@ -15294,12 +14041,7 @@ SERIAL5_BAUD 128
     def load_default_params_file(self, filename):
         '''load a file from Tools/autotest/default_params'''
         filepath = util.reltopdir(os.path.join("Tools", "autotest", "default_params", filename))
-        self.repeatedly_apply_parameter_filepath(filepath)
-
-    def load_params_file(self, filename):
-        '''load a file from test-specific directory'''
-        filepath = os.path.join(testdir, self.current_test_name_directory, filename)
-        self.repeatedly_apply_parameter_filepath(filepath)
+        self.repeatedly_apply_parameter_file(filepath)
 
     def send_pause_command(self):
         '''pause AUTO/GUIDED modes'''
@@ -15332,7 +14074,7 @@ SERIAL5_BAUD 128
         return self.enum_state_name("MAV_LANDED_STATE", state, pretrim="MAV_LANDED_STATE_")
 
     def assert_extended_sys_state(self, vtol_state, landed_state):
-        m = self.assert_receive_message('EXTENDED_SYS_STATE')
+        m = self.assert_receive_message('EXTENDED_SYS_STATE', timeout=1)
         if m.vtol_state != vtol_state:
             raise ValueError("Bad MAV_VTOL_STATE.  Want=%s got=%s" %
                              (self.vtol_state_name(vtol_state),
@@ -15377,16 +14119,3 @@ SERIAL5_BAUD 128
                 "SIM_SPEEDUP": 4,
                 "FS_GCS_ENABLE": paramValue,
             })
-
-    def setup_servo_mount(self, roll_servo=5, pitch_servo=6, yaw_servo=7):
-        '''configure a rpy servo mount; caller responsible for required rebooting'''
-        self.progress("Setting up servo mount")
-        self.set_parameters({
-            "MNT1_TYPE": 1,
-            "MNT1_PITCH_MIN": -45,
-            "MNT1_PITCH_MAX": 45,
-            "RC6_OPTION": 213,  # MOUNT1_PITCH
-            "SERVO%u_FUNCTION" % roll_servo: 8, # roll
-            "SERVO%u_FUNCTION" % pitch_servo: 7, # pitch
-            "SERVO%u_FUNCTION" % yaw_servo: 6, # yaw
-        })

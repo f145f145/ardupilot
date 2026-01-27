@@ -17,6 +17,7 @@
 #if AP_BARO_BMP280_ENABLED
 
 #include <AP_Math/definitions.h>
+#include <utility>
 
 extern const AP_HAL::HAL &hal;
 
@@ -46,15 +47,20 @@ extern const AP_HAL::HAL &hal;
 #define BMP280_REG_CONFIG    0xF5
 #define BMP280_REG_DATA      0xF7
 
-AP_Baro_BMP280::AP_Baro_BMP280(AP_Baro &baro, AP_HAL::Device &dev)
+AP_Baro_BMP280::AP_Baro_BMP280(AP_Baro &baro, AP_HAL::OwnPtr<AP_HAL::Device> dev)
     : AP_Baro_Backend(baro)
-    , _dev(&dev)
+    , _dev(std::move(dev))
 {
 }
 
-AP_Baro_Backend *AP_Baro_BMP280::probe(AP_Baro &baro, AP_HAL::Device &dev)
+AP_Baro_Backend *AP_Baro_BMP280::probe(AP_Baro &baro,
+                                       AP_HAL::OwnPtr<AP_HAL::Device> dev)
 {
-    AP_Baro_BMP280 *sensor = NEW_NOTHROW AP_Baro_BMP280(baro, dev);
+    if (!dev) {
+        return nullptr;
+    }
+
+    AP_Baro_BMP280 *sensor = new AP_Baro_BMP280(baro, std::move(dev));
     if (!sensor || !sensor->_init()) {
         delete sensor;
         return nullptr;
@@ -80,9 +86,7 @@ bool AP_Baro_BMP280::_init()
 
     // read the calibration data
     uint8_t buf[24];
-    if (!_dev->read_registers(BMP280_REG_CALIB, buf, sizeof(buf))) {
-        return false;
-    }
+    _dev->read_registers(BMP280_REG_CALIB, buf, sizeof(buf));
 
     _t1 = ((int16_t)buf[1] << 8) | buf[0];
     _t2 = ((int16_t)buf[3] << 8) | buf[2];
@@ -128,10 +132,10 @@ void AP_Baro_BMP280::_timer(void)
 {
     uint8_t buf[6];
 
-    if (_dev->read_registers(BMP280_REG_DATA, buf, sizeof(buf))) {
-        _update_temperature((buf[3] << 12) | (buf[4] << 4) | (buf[5] >> 4));
-        _update_pressure((buf[0] << 12) | (buf[1] << 4) | (buf[2] >> 4));
-    }
+    _dev->read_registers(BMP280_REG_DATA, buf, sizeof(buf));
+
+    _update_temperature((buf[3] << 12) | (buf[4] << 4) | (buf[5] >> 4));
+    _update_pressure((buf[0] << 12) | (buf[1] << 4) | (buf[2] >> 4));
 
     _dev->check_next_register();
 }

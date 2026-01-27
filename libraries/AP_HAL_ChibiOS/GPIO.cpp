@@ -24,7 +24,9 @@
 #ifndef HAL_BOOTLOADER_BUILD
 #include <SRV_Channel/SRV_Channel.h>
 #endif
+#ifndef HAL_NO_UARTDRIVER
 #include <GCS_MAVLink/GCS.h>
+#endif
 #include <AP_Vehicle/AP_Vehicle_Type.h>
 #include <AP_Math/AP_Math.h>
 
@@ -76,6 +78,9 @@ static struct gpio_entry *gpio_by_pin_num(uint8_t pin_num, bool check_enabled=tr
 #endif
     return NULL;
 }
+
+static void pal_interrupt_cb(void *arg);
+static void pal_interrupt_cb_functor(void *arg);
 
 GPIO::GPIO()
 {}
@@ -236,16 +241,17 @@ uint8_t GPIO::read(uint8_t pin)
     if (g) {
         return palReadLine(g->pal_line);
     }
-#if HAL_WITH_IO_MCU
-    if (AP_BoardConfig::io_enabled() && iomcu.valid_GPIO_pin(pin)) {
-        return iomcu.read_virtual_GPIO(pin);
-    }
-#endif
     return 0;
 }
 
 void GPIO::write(uint8_t pin, uint8_t value)
 {
+#if HAL_WITH_IO_MCU
+    if (AP_BoardConfig::io_enabled() && iomcu.valid_GPIO_pin(pin)) {
+        iomcu.write_GPIO(pin, value);
+        return;
+    }
+#endif
     struct gpio_entry *g = gpio_by_pin_num(pin);
     if (g) {
         if (g->is_input) {
@@ -257,50 +263,39 @@ void GPIO::write(uint8_t pin, uint8_t value)
         } else {
             palSetLine(g->pal_line);
         }
-        return;
     }
-#if HAL_WITH_IO_MCU
-    if (AP_BoardConfig::io_enabled() && iomcu.valid_GPIO_pin(pin)) {
-        iomcu.write_GPIO(pin, value);
-    }
-#endif
 }
 
 void GPIO::toggle(uint8_t pin)
 {
-    struct gpio_entry *g = gpio_by_pin_num(pin);
-    if (g) {
-        palToggleLine(g->pal_line);
-        return;
-    }
 #if HAL_WITH_IO_MCU
     if (AP_BoardConfig::io_enabled() && iomcu.valid_GPIO_pin(pin)) {
         iomcu.toggle_GPIO(pin);
+        return;
     }
 #endif
+    struct gpio_entry *g = gpio_by_pin_num(pin);
+    if (g) {
+        palToggleLine(g->pal_line);
+    }
 }
 
 /* Alternative interface: */
 AP_HAL::DigitalSource* GPIO::channel(uint16_t pin)
 {
-    struct gpio_entry *g = gpio_by_pin_num(pin);
-    if (g != nullptr) {
-        return NEW_NOTHROW DigitalSource(g->pal_line);
-    }
 #if HAL_WITH_IO_MCU
     if (AP_BoardConfig::io_enabled() && iomcu.valid_GPIO_pin(pin)) {
-        return NEW_NOTHROW IOMCU_DigitalSource(pin);
+        return new IOMCU_DigitalSource(pin);
     }
 #endif
-    return nullptr;
+    struct gpio_entry *g = gpio_by_pin_num(pin);
+    if (!g) {
+        return nullptr;
+    }
+    return new DigitalSource(g->pal_line);
 }
 
 extern const AP_HAL::HAL& hal;
-
-#if PAL_USE_CALLBACKS == TRUE // then ChibiOS PAL event funcs/types are declared
-
-static void pal_interrupt_cb(void *arg);
-static void pal_interrupt_cb_functor(void *arg);
 
 /*
    Attach an interrupt handler to a GPIO pin number. The pin number
@@ -393,8 +388,6 @@ bool GPIO::_attach_interrupt(ioline_t line, palcallback_t cb, void *p, uint8_t m
     return ret;
 }
 
-#endif // PAL_USE_CALLBACKS == TRUE
-
 bool GPIO::usb_connected(void)
 {
     return _usb_connected;
@@ -440,8 +433,6 @@ void IOMCU_DigitalSource::toggle()
 }
 #endif // HAL_WITH_IO_MCU
 
-#if PAL_USE_CALLBACKS == TRUE // then ChibiOS PAL event funcs/types are declared
-
 static void pal_interrupt_cb(void *arg)
 {
     if (arg != nullptr) {
@@ -478,8 +469,6 @@ static void pal_interrupt_cb_functor(void *arg)
     }
     (g->fn)(g->pin_num, palReadLine(g->pal_line), now);
 }
-
-#endif // PAL_USE_CALLBACKS == TRUE
 
 /*
   handle interrupt from pin change for wait_pin()
@@ -537,15 +526,12 @@ bool GPIO::wait_pin(uint8_t pin, INTERRUPT_TRIGGER_TYPE mode, uint32_t timeout_u
 // check if a pin number is valid
 bool GPIO::valid_pin(uint8_t pin) const
 {
-    if (gpio_by_pin_num(pin) != nullptr) {
-        return true;
-    }
 #if HAL_WITH_IO_MCU
     if (AP_BoardConfig::io_enabled() && iomcu.valid_GPIO_pin(pin)) {
         return true;
     }
 #endif
-    return false;
+    return gpio_by_pin_num(pin) != nullptr;
 }
 
 // return servo channel associated with GPIO pin.  Returns true on success and fills in servo_ch argument
@@ -627,7 +613,9 @@ void GPIO::timer_tick()
         // INTERNAL_ERROR() to get the reporting mechanism
 
         if (_gpio_tab[i].isr_disabled_ticks == 0) {
+#ifndef HAL_NO_UARTDRIVER
             GCS_SEND_TEXT(MAV_SEVERITY_ERROR,"ISR flood on pin %u", _gpio_tab[i].pin_num);
+#endif
             // Only trigger internal error if armed
             if (hal.util->get_soft_armed()) {
                 INTERNAL_ERROR(AP_InternalError::error_t::gpio_isr);
@@ -648,7 +636,9 @@ void GPIO::timer_tick()
         const uint8_t ISR_retry_ticks = 100U;
         if ((_gpio_tab[i].isr_disabled_ticks > ISR_retry_ticks) && (_gpio_tab[i].fn != nullptr)) {
             // Try re-enabling
+#ifndef HAL_NO_UARTDRIVER
             GCS_SEND_TEXT(MAV_SEVERITY_NOTICE, "Retrying pin %d after ISR flood", _gpio_tab[i].pin_num);
+#endif
             if (attach_interrupt(_gpio_tab[i].pin_num, _gpio_tab[i].fn, _gpio_tab[i].isr_mode)) {
                 // Success, reset quota
                 _gpio_tab[i].isr_quota = quota;

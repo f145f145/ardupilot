@@ -5,11 +5,10 @@
 // Write an attitude packet
 void Plane::Log_Write_Attitude(void)
 {
-    Vector3f targets {       // Package up the targets into a vector for commonality with Copter usage of Log_Wrote_Attitude
-        nav_roll_cd * 0.01f,
-        nav_pitch_cd * 0.01f,
-        0 //Plane does not have the concept of navyaw. This is a placeholder.
-    };
+    Vector3f targets;       // Package up the targets into a vector for commonality with Copter usage of Log_Wrote_Attitude
+    targets.x = nav_roll_cd;
+    targets.y = nav_pitch_cd;
+    targets.z = 0; //Plane does not have the concept of navyaw. This is a placeholder.
 
 #if HAL_QUADPLANE_ENABLED
     if (quadplane.show_vtol_view()) {
@@ -19,7 +18,8 @@ void Plane::Log_Write_Attitude(void)
         // since Euler angles are not used and it is a waste of cpu to compute them at the loop rate.
         // Get them from the quaternion instead:
         quadplane.attitude_control->get_attitude_target_quat().to_euler(targets.x, targets.y, targets.z);
-        quadplane.ahrs_view->Write_AttitudeView(targets * RAD_TO_DEG);
+        targets *= degrees(100.0f);
+        quadplane.ahrs_view->Write_AttitudeView(targets);
     } else
 #endif
             {
@@ -32,14 +32,14 @@ void Plane::Log_Write_Attitude(void)
         logger.Write_PID(LOG_PIQR_MSG, quadplane.attitude_control->get_rate_roll_pid().get_pid_info());
         logger.Write_PID(LOG_PIQP_MSG, quadplane.attitude_control->get_rate_pitch_pid().get_pid_info());
         logger.Write_PID(LOG_PIQY_MSG, quadplane.attitude_control->get_rate_yaw_pid().get_pid_info());
-        logger.Write_PID(LOG_PIQA_MSG, quadplane.pos_control->D_get_accel_pid().get_pid_info() );
+        logger.Write_PID(LOG_PIQA_MSG, quadplane.pos_control->get_accel_z_pid().get_pid_info() );
 
         // Write tailsitter specific log at same rate as PIDs
         quadplane.tailsitter.write_log();
     }
-    if (quadplane.in_vtol_mode() && quadplane.pos_control->NE_is_active()) {
-        logger.Write_PID(LOG_PIDN_MSG, quadplane.pos_control->NE_get_vel_pid().get_pid_info_x());
-        logger.Write_PID(LOG_PIDE_MSG, quadplane.pos_control->NE_get_vel_pid().get_pid_info_y());
+    if (quadplane.in_vtol_mode() && quadplane.pos_control->is_active_xy()) {
+        logger.Write_PID(LOG_PIDN_MSG, quadplane.pos_control->get_vel_xy_pid().get_pid_info_x());
+        logger.Write_PID(LOG_PIDE_MSG, quadplane.pos_control->get_vel_xy_pid().get_pid_info_y());
     }
 #endif
 
@@ -65,11 +65,9 @@ void Plane::Log_Write_FullRate(void)
     if (should_log(MASK_LOG_ATTITUDE_FULLRATE)) {
         Log_Write_Attitude();
     }
-#if AP_INERTIALSENSOR_HARMONICNOTCH_ENABLED
     if (should_log(MASK_LOG_NOTCH_FULLRATE)) {
         AP::ins().write_notch_log_messages();
     }
-#endif
 }
 
 
@@ -85,6 +83,7 @@ struct PACKED log_Control_Tuning {
     float throttle_dem;
     float airspeed_estimate;
     uint8_t airspeed_estimate_status;
+    float synthetic_airspeed;
     float EAS2TAS;
     int32_t groundspeed_undershoot;
 };
@@ -94,44 +93,43 @@ void Plane::Log_Write_Control_Tuning()
 {
     float est_airspeed = 0;
     AP_AHRS::AirspeedEstimateType airspeed_estimate_type = AP_AHRS::AirspeedEstimateType::NO_NEW_ESTIMATE;
-    ahrs.airspeed_EAS(est_airspeed, airspeed_estimate_type);
+    ahrs.airspeed_estimate(est_airspeed, airspeed_estimate_type);
 
-    int16_t pitch = ahrs.pitch_sensor - g.pitch_trim * 100;
-#if HAL_QUADPLANE_ENABLED
-    if (quadplane.show_vtol_view()) {
-        pitch = quadplane.ahrs_view->pitch_sensor;
+    float synthetic_airspeed;
+    if (!ahrs.synthetic_airspeed(synthetic_airspeed)) {
+        synthetic_airspeed = logger.quiet_nan();
     }
-#endif      
+
     struct log_Control_Tuning pkt = {
         LOG_PACKET_HEADER_INIT(LOG_CTUN_MSG),
         time_us         : AP_HAL::micros64(),
         nav_roll_cd     : (int16_t)nav_roll_cd,
         roll            : (int16_t)ahrs.roll_sensor,
         nav_pitch_cd    : (int16_t)nav_pitch_cd,
-        pitch           : pitch,
+        pitch           : (int16_t)ahrs.pitch_sensor,
         throttle_out    : SRV_Channels::get_output_scaled(SRV_Channel::k_throttle),
         rudder_out      : SRV_Channels::get_output_scaled(SRV_Channel::k_rudder),
         throttle_dem    : TECS_controller.get_throttle_demand(),
         airspeed_estimate : est_airspeed,
         airspeed_estimate_status : (uint8_t)airspeed_estimate_type,
+        synthetic_airspeed : synthetic_airspeed,
         EAS2TAS            : ahrs.get_EAS2TAS(),
         groundspeed_undershoot  : groundspeed_undershoot,
     };
     logger.WriteBlock(&pkt, sizeof(pkt));
 }
 
-#if AP_PLANE_OFFBOARD_GUIDED_SLEW_ENABLED
+#if OFFBOARD_GUIDED == ENABLED
 struct PACKED log_OFG_Guided {
     LOG_PACKET_HEADER;
     uint64_t time_us;
     float target_airspeed_cm;
     float target_airspeed_accel;
     float target_alt;
-    float target_alt_rate;
-    uint8_t target_mav_frame;   // received MavLink frame
+    float target_alt_accel;
+    uint8_t target_alt_frame;
     float target_heading;
     float target_heading_limit;
-    uint8_t target_alt_frame;   // internal AltFrame
 };
 
 // Write a OFG Guided packet.
@@ -142,12 +140,11 @@ void Plane::Log_Write_OFG_Guided()
         time_us                : AP_HAL::micros64(),
         target_airspeed_cm     : (float)guided_state.target_airspeed_cm*(float)0.01,
         target_airspeed_accel  : guided_state.target_airspeed_accel,
-        target_alt             : guided_state.target_location.alt * 0.01,
-        target_alt_rate        : guided_state.target_alt_rate,
-        target_mav_frame       : guided_state.target_mav_frame,
+        target_alt             : guided_state.target_alt,
+        target_alt_accel       : guided_state.target_alt_accel,
+        target_alt_frame       : guided_state.target_alt_frame,
         target_heading         : guided_state.target_heading,
-        target_heading_limit   : guided_state.target_heading_accel_limit,
-        target_alt_frame       : static_cast<uint8_t>(guided_state.target_location.get_alt_frame()),
+        target_heading_limit   : guided_state.target_heading_accel_limit
     };
     logger.WriteBlock(&pkt, sizeof(pkt));
 }
@@ -179,7 +176,7 @@ void Plane::Log_Write_Nav_Tuning()
         wp_distance         : auto_state.wp_distance,
         target_bearing_cd   : (int16_t)nav_controller->target_bearing_cd(),
         nav_bearing_cd      : (int16_t)nav_controller->nav_bearing_cd(),
-        altitude_error_cm   : (int16_t)plane.calc_altitude_error_cm(),
+        altitude_error_cm   : (int16_t)altitude_error_cm,
         xtrack_error        : nav_controller->crosstrack_error(),
         xtrack_error_i      : nav_controller->crosstrack_error_integrator(),
         airspeed_error      : airspeed_error,
@@ -203,7 +200,6 @@ struct PACKED log_Status {
     bool is_still;
     uint8_t stage;
     bool impact;
-    bool throttle_supressed;
 };
 
 void Plane::Log_Write_Status()
@@ -219,7 +215,6 @@ void Plane::Log_Write_Status()
         ,is_still    : AP::ins().is_still()
         ,stage       : static_cast<uint8_t>(flight_stage)
         ,impact      : crash_state.impact_detected
-        ,throttle_supressed : throttle_suppressed
         };
 
     logger.WriteBlock(&pkt, sizeof(pkt));
@@ -258,17 +253,15 @@ void Plane::Log_Write_RC(void)
 {
     logger.Write_RCIN();
     logger.Write_RCOUT();
-#if AP_RSSI_ENABLED
     if (rssi.enabled()) {
         logger.Write_RSSI();
     }
-#endif
     Log_Write_AETR();
 }
 
 void Plane::Log_Write_Guided(void)
 {
-#if AP_PLANE_OFFBOARD_GUIDED_SLEW_ENABLED
+#if OFFBOARD_GUIDED == ENABLED
     if (control_mode != &mode_guided) {
         return;
     }
@@ -277,10 +270,10 @@ void Plane::Log_Write_Guided(void)
         logger.Write_PID(LOG_PIDG_MSG, g2.guidedHeading.get_pid_info());
     }
 
-    if (!guided_state.target_location_alt_is_minus_one() || is_positive(guided_state.target_airspeed_cm) ) {
+    if ( is_positive(guided_state.target_alt) || is_positive(guided_state.target_airspeed_cm) ) {
         Log_Write_OFG_Guided();
     }
-#endif // AP_PLANE_OFFBOARD_GUIDED_SLEW_ENABLED
+#endif // OFFBOARD_GUIDED == ENABLED
 }
 
 // incoming-to-vehicle mavlink COMMAND_INT can be logged
@@ -313,19 +306,20 @@ const struct LogStructure Plane::log_structure[] = {
 // @Field: TimeUS: Time since system startup
 // @Field: NavRoll: desired roll
 // @Field: Roll: achieved roll
-// @Field: NavPitch: desired pitch assuming pitch trims are already applied
-// @Field: Pitch: achieved pitch assuming pitch trims are already applied,ie "0deg" is level flight trimmed pitch attitude as shown on artificial horizon level line.
+// @Field: NavPitch: desired pitch
+// @Field: Pitch: achieved pitch
 // @Field: ThO: scaled output throttle
 // @Field: RdO: scaled output rudder
 // @Field: ThD: demanded speed-height-controller throttle
 // @Field: As: airspeed estimate (or measurement if airspeed sensor healthy and ARSPD_USE>0)
+// @Field: SAs: DCM's airspeed estimate, NaN if not available
 // @Field: AsT: airspeed type ( old estimate or source of new estimate)
 // @FieldValueEnum: AsT: AP_AHRS::AirspeedEstimateType
 // @Field: E2T: equivalent to true airspeed ratio
 // @Field: GU: groundspeed undershoot when flying with minimum groundspeed
 
     { LOG_CTUN_MSG, sizeof(log_Control_Tuning),     
-      "CTUN", "QccccffffBfi",    "TimeUS,NavRoll,Roll,NavPitch,Pitch,ThO,RdO,ThD,As,AsT,E2T,GU", "sdddd---n--n", "FBBBB---00-B" , true },
+      "CTUN", "QccccffffBffi",    "TimeUS,NavRoll,Roll,NavPitch,Pitch,ThO,RdO,ThD,As,AsT,SAs,E2T,GU", "sdddd---n-n-n", "FBBBB---000-B" , true },
 
 // @LoggerMessage: NTUN
 // @Description: Navigation Tuning information - e.g. vehicle destination
@@ -369,16 +363,15 @@ const struct LogStructure Plane::log_structure[] = {
 // @Description: Current status of the aircraft
 // @Field: TimeUS: Time since system startup
 // @Field: isFlying: True if aircraft is probably flying
-// @Field: isFlyProb: Probability that the aircraft is flying
+// @Field: isFlyProb: Probabilty that the aircraft is flying
 // @Field: Armed: Arm status of the aircraft
 // @Field: Safety: State of the safety switch
 // @Field: Crash: True if crash is detected
 // @Field: Still: True when vehicle is not moving in any axis
 // @Field: Stage: Current stage of the flight
 // @Field: Hit: True if impact is detected
-// @Field: Sup: True if throttle is suppressed
     { LOG_STATUS_MSG, sizeof(log_Status),
-      "STAT", "QBfBBBBBBB",  "TimeUS,isFlying,isFlyProb,Armed,Safety,Crash,Still,Stage,Hit,Sup", "s---------", "F---------" , true },
+      "STAT", "QBfBBBBBB",  "TimeUS,isFlying,isFlyProb,Armed,Safety,Crash,Still,Stage,Hit", "s--------", "F--------" , true },
 
 // @LoggerMessage: QTUN
 // @Description: QuadPlane vertical tuning message
@@ -394,8 +387,7 @@ const struct LogStructure Plane::log_structure[] = {
 // @Field: CRt: climb rate
 // @Field: TMix: transition throttle mix value
 // @Field: Trn: Transition state: 0-AirspeedWait,1-Timer,2-Done / TailSitter: 0-FW Wait,1-VTOL Wait,2-Done
-// @Field: Ast: bitmask of assistance flags
-// @FieldBitmaskEnum: Ast: log_assistance_flags
+// @Field: Ast: Q assist active
 #if HAL_QUADPLANE_ENABLED
     { LOG_QTUN_MSG, sizeof(QuadPlane::log_QControl_Tuning),
       "QTUN", "QffffffeccfBB", "TimeUS,ThI,ABst,ThO,ThH,DAlt,Alt,BAlt,DCRt,CRt,TMix,Trn,Ast", "s----mmmnn---", "F----00000---" , true },
@@ -434,25 +426,14 @@ const struct LogStructure Plane::log_structure[] = {
 #endif
 
 // @LoggerMessage: TSIT
-// @Description: tailsitter speed scaling values
+// @Description: tailsitter speed scailing values
 // @Field: TimeUS: Time since system startup
-// @Field: Ts: throttle scaling used for tilt motors
-// @Field: Ss: speed scaling used for control surfaces method from Q_TAILSIT_GSCMSK
-// @Field: Tmin: minimum output throttle calculated from disk thoery gain scale with Q_TAILSIT_MIN_VO
+// @Field: Ts: throttle scailing used for tilt motors
+// @Field: Ss: speed scailing used for control surfaces method from Q_TAILSIT_GSCMSK
+// @Field: Tmin: minimum output throttle caculated from disk thoery gain scale with Q_TAILSIT_MIN_VO
 #if HAL_QUADPLANE_ENABLED
     { LOG_TSIT_MSG, sizeof(Tailsitter::log_tailsitter),
       "TSIT", "Qfff",  "TimeUS,Ts,Ss,Tmin", "s---", "F---" , true },
-#endif
-
-// @LoggerMessage: TILT
-// @Description: Tiltrotor tilt values
-// @Field: TimeUS: Time since system startup
-// @Field: Tilt: Current tilt angle, 0 deg vertical, 90 deg horizontal
-// @Field: FL: Front left tilt angle, 0 deg vertical, 90 deg horizontal
-// @Field: FR: Front right tilt angle, 0 deg vertical, 90 deg horizontal
-#if HAL_QUADPLANE_ENABLED
-    { LOG_TILT_MSG, sizeof(Tiltrotor::log_tiltrotor),
-      "TILT", "Qfff",  "TimeUS,Tilt,FL,FR", "sddd", "F---" , true },
 #endif
 
 // @LoggerMessage: PIDG
@@ -486,27 +467,21 @@ const struct LogStructure Plane::log_structure[] = {
     { LOG_AETR_MSG, sizeof(log_AETR),
       "AETR", "Qfffffff",  "TimeUS,Ail,Elev,Thr,Rudd,Flap,Steer,SS", "s-------", "F-------" , true },
 
-#if AP_PLANE_OFFBOARD_GUIDED_SLEW_ENABLED
+#if OFFBOARD_GUIDED == ENABLED
 // @LoggerMessage: OFG
 // @Description: OFfboard-Guided - an advanced version of GUIDED for companion computers that includes rate/s.  
 // @Field: TimeUS: Time since system startup
 // @Field: Arsp:  target airspeed cm
 // @Field: ArspA:  target airspeed accel
 // @Field: Alt:  target alt
-// @Field: AltA: target alt velocity (rate of change)
-// @Field: AltF: target alt frame (MAVLink)
+// @Field: AltA: target alt accel
+// @Field: AltF: target alt frame
 // @Field: Hdg:  target heading
 // @Field: HdgA: target heading lim
-// @Field: AltL: target alt frame (Location)
     { LOG_OFG_MSG, sizeof(log_OFG_Guided),     
-      "OFG", "QffffBffB",    "TimeUS,Arsp,ArspA,Alt,AltA,AltF,Hdg,HdgA,AltL", "snnmo-d--", "F--------" , true }, 
+      "OFG", "QffffBff",    "TimeUS,Arsp,ArspA,Alt,AltA,AltF,Hdg,HdgA", "s-------", "F-------" , true }, 
 #endif
 };
-
-uint8_t Plane::get_num_log_structures() const
-{
-    return ARRAY_SIZE(log_structure);
-}
 
 void Plane::Log_Write_Vehicle_Startup_Messages()
 {
@@ -523,65 +498,12 @@ void Plane::Log_Write_Vehicle_Startup_Messages()
     gps.Write_AP_Logger_Log_Startup_messages();
 }
 
-#if AP_PLANE_BLACKBOX_LOGGING
 /*
-  logging for blackbox recording. Split across two messages but with
-  the same timestamp
+  initialise logging subsystem
  */
-void Plane::Log_Write_Blackbox(void)
+void Plane::log_init(void)
 {
-    const uint64_t now_us = AP_HAL::micros64();
-    // @LoggerMessage: BBX1
-    // @Description: BlackBox data1
-    // @Field: TimeUS: Time since system startup
-    // @Field: Lat: Latitude
-    // @Field: Lon: Longitude
-    // @Field: Alt: altitude above sea level
-    // @Field: Roll: euler roll
-    // @Field: Pitch: euler pitch
-    // @Field: Yaw: euler yaw
-    // @Field: VN: velocity north
-    // @Field: VE: velocity east
-    // @Field: VD: velocity down
-    Location loc;
-    Vector3f vel;
-    float alt;
-    if (!ahrs.get_location(loc) ||
-        !ahrs.get_velocity_NED(vel) ||
-        !loc.get_alt_m(Location::AltFrame::ABSOLUTE, alt)) {
-        return;
-    }
-
-    AP::logger().WriteStreaming("BBX1", "TimeUS,Lat,Lon,Alt,Roll,Pitch,Yaw,VN,VE,VD",
-                                "sDUmdddnnn",
-                                "FGG-------",
-                                "QLLfffffff",
-                                now_us,
-                                loc.lat, loc.lng, alt,
-                                degrees(ahrs.get_roll_rad()),
-                                degrees(ahrs.get_pitch_rad()),
-                                degrees(ahrs.get_yaw_rad()),
-                                vel.x, vel.y, vel.z);
-
-    // @LoggerMessage: BBX2
-    // @Description: BlackBox data2
-    // @Field: TimeUS: Time since system startup
-    // @Field: GyrX: X axis gyro
-    // @Field: GyrY: Y axis gyro
-    // @Field: GyrZ: Z axis gyro
-    // @Field: AccX: accel X axis (front)
-    // @Field: AccY: accel Y axis (right)
-    // @Field: AccZ: accel Z axis (down)
-    const auto &gyro = ahrs.get_gyro();
-    const auto &accel = ahrs.get_accel();
-    AP::logger().WriteStreaming("BBX2", "TimeUS,GyrX,GyrY,GyrZ,AccX,AccY,AccZ",
-                                "skkkooo",
-                                "F------",
-                                "Qffffff",
-                                now_us,
-                                degrees(gyro.x), degrees(gyro.y), degrees(gyro.z),
-                                accel.x, accel.y, accel.z);
+    logger.Init(log_structure, ARRAY_SIZE(log_structure));
 }
-#endif // AP_PLANE_BLACKBOX_LOGGING
 
 #endif // HAL_LOGGING_ENABLED

@@ -16,7 +16,7 @@
 #include <AP_HAL/AP_HAL.h>
 #include "AP_MotorsMatrix.h"
 #include <AP_Vehicle/AP_Vehicle_Type.h>
-
+#include <SRV_Channel/SRV_Channel.h>
 extern const AP_HAL::HAL& hal;
 
 // init
@@ -148,7 +148,7 @@ void AP_MotorsMatrix::output_to_motors()
         case SpoolState::SHUT_DOWN: {
             // no output
             for (i = 0; i < AP_MOTORS_MAX_NUM_MOTORS; i++) {
-                if (motor_enabled_mask(i)) {
+                if (motor_enabled[i]) {
                     _actuator[i] = 0.0f;
                 }
             }
@@ -372,7 +372,9 @@ void AP_MotorsMatrix::output_armed_stabilizing()
     float thr_adj = throttle_thrust - throttle_thrust_best_rpy;
     if (rpy_scale < 1.0f) {
         // Full range is being used by roll, pitch, and yaw.
-        limit.set_rpy(true);
+        limit.roll = true;
+        limit.pitch = true;
+        limit.yaw = true;
         if (thr_adj > 0.0f) {
             limit.throttle_upper = true;
         }
@@ -414,7 +416,7 @@ void AP_MotorsMatrix::output_armed_stabilizing()
 void AP_MotorsMatrix::check_for_failed_motor(float throttle_thrust_best_plus_adj)
 {
     // record filtered and scaled thrust output for motor loss monitoring purposes
-    float alpha = _dt_s / (_dt_s + 0.5f);
+    float alpha = _dt / (_dt + 0.5f);
     for (uint8_t i = 0; i < AP_MOTORS_MAX_NUM_MOTORS; i++) {
         if (motor_enabled[i]) {
             _thrust_rpyt_out_filt[i] += alpha * (_thrust_rpyt_out[i] - _thrust_rpyt_out_filt[i]);
@@ -444,10 +446,7 @@ void AP_MotorsMatrix::check_for_failed_motor(float throttle_thrust_best_plus_adj
         thrust_balance = rpyt_high * number_motors / rpyt_sum;
     }
     // ensure thrust balance does not activate for multirotors with less than 6 motors
-    // also disable for co-rotating frames which have intentionally different throttle factors
-    const bool is_corotating = _active_frame_type == MOTOR_FRAME_TYPE_X_COR ||
-                               _active_frame_type == MOTOR_FRAME_TYPE_CW_X_COR;
-    if (number_motors >= 6 && thrust_balance >= 1.5f && _thrust_balanced && !is_corotating) {
+    if (number_motors >= 6 && thrust_balance >= 1.5f && _thrust_balanced) {
         _thrust_balanced = false;
     }
     if (thrust_balance <= 1.25f && !_thrust_balanced) {
@@ -496,6 +495,10 @@ bool AP_MotorsMatrix::output_test_num(uint8_t output_channel, int16_t pwm)
     }
 
     rc_write(output_channel, pwm); // output
+    SRV_Channels::calc_pwm();
+    SRV_Channels::cork();
+    SRV_Channels::output_ch_all();
+    SRV_Channels::push();
     return true;
 }
 
@@ -687,7 +690,7 @@ bool AP_MotorsMatrix::setup_quad_matrix(motor_frame_type frame_type)
         break;
     }
     case MOTOR_FRAME_TYPE_H: {
-        // H frame set-up - same as X but motors spin in opposite directions
+        // H frame set-up - same as X but motors spin in opposite directiSons
         _frame_type_string = "H";
         static const AP_MotorsMatrix::MotorDef motors[] {
             {   45, AP_MOTORS_MATRIX_YAW_FACTOR_CW,   1 },
@@ -1082,51 +1085,6 @@ bool AP_MotorsMatrix::setup_octaquad_matrix(motor_frame_type frame_type)
             {  -45, AP_MOTORS_MATRIX_YAW_FACTOR_CW,  8 },
         };
         add_motors(motors, ARRAY_SIZE(motors));
-        break;
-    }
-    case MOTOR_FRAME_TYPE_X_COR: {
-        static_assert(AP_MOTORS_FRAME_OCTAQUAD_COROTATING_SCALE_FACTOR < 1.0, "AP_MOTORS_FRAME_OCTAQUAD_COROTATING_SCALE_FACTOR must be less than 1.0");
-        _frame_type_string = "X_COR";
-        static const AP_MotorsMatrix::MotorDef motors[] {
-            {   45, AP_MOTORS_MATRIX_YAW_FACTOR_CCW, 1 },
-            {  -45, AP_MOTORS_MATRIX_YAW_FACTOR_CW,  7 },
-            { -135, AP_MOTORS_MATRIX_YAW_FACTOR_CCW, 5 },
-            {  135, AP_MOTORS_MATRIX_YAW_FACTOR_CW,  3 },
-            {  -45, AP_MOTORS_MATRIX_YAW_FACTOR_CW,  8 },
-            {   45, AP_MOTORS_MATRIX_YAW_FACTOR_CCW, 2 },
-            {  135, AP_MOTORS_MATRIX_YAW_FACTOR_CW,  4 },
-            { -135, AP_MOTORS_MATRIX_YAW_FACTOR_CCW, 6 },
-        };
-        add_motors(motors, ARRAY_SIZE(motors));
-        // scale top layer to prevent a beat frequency between layers in co-rotating setups
-        for (uint8_t i=0; i<4; i++) {
-            _roll_factor[i] *= AP_MOTORS_FRAME_OCTAQUAD_COROTATING_SCALE_FACTOR;
-            _pitch_factor[i] *= AP_MOTORS_FRAME_OCTAQUAD_COROTATING_SCALE_FACTOR;
-            _yaw_factor[i] *= AP_MOTORS_FRAME_OCTAQUAD_COROTATING_SCALE_FACTOR;
-            _throttle_factor[i] *= AP_MOTORS_FRAME_OCTAQUAD_COROTATING_SCALE_FACTOR;
-        }
-        break;
-    }
-    case MOTOR_FRAME_TYPE_CW_X_COR: {
-        _frame_type_string = "CW_X_COR";
-        static const AP_MotorsMatrix::MotorDef motors[] {
-            {   45, AP_MOTORS_MATRIX_YAW_FACTOR_CCW, 1 },
-            {   45, AP_MOTORS_MATRIX_YAW_FACTOR_CCW, 2 },
-            {  135, AP_MOTORS_MATRIX_YAW_FACTOR_CW,  3 },
-            {  135, AP_MOTORS_MATRIX_YAW_FACTOR_CW,  4 },
-            { -135, AP_MOTORS_MATRIX_YAW_FACTOR_CCW, 5 },
-            { -135, AP_MOTORS_MATRIX_YAW_FACTOR_CCW, 6 },
-            {  -45, AP_MOTORS_MATRIX_YAW_FACTOR_CW,  7 },
-            {  -45, AP_MOTORS_MATRIX_YAW_FACTOR_CW,  8 },
-        };
-        add_motors(motors, ARRAY_SIZE(motors));
-        // scale top layer to prevent a beat frequency between layers in co-rotating setups
-        for (uint8_t i=0; i<8; i += 2) {
-            _roll_factor[i] *= AP_MOTORS_FRAME_OCTAQUAD_COROTATING_SCALE_FACTOR;
-            _pitch_factor[i] *= AP_MOTORS_FRAME_OCTAQUAD_COROTATING_SCALE_FACTOR;
-            _yaw_factor[i] *= AP_MOTORS_FRAME_OCTAQUAD_COROTATING_SCALE_FACTOR;
-            _throttle_factor[i] *= AP_MOTORS_FRAME_OCTAQUAD_COROTATING_SCALE_FACTOR;
-        }
         break;
     }
     default:

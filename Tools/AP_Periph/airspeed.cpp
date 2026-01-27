@@ -1,6 +1,6 @@
 #include "AP_Periph.h"
 
-#if AP_PERIPH_AIRSPEED_ENABLED
+#ifdef HAL_PERIPH_ENABLE_AIRSPEED
 
 /*
   airspeed support
@@ -12,8 +12,6 @@
 #define AP_PERIPH_PROBE_CONTINUOUS 0
 #endif
 
-extern const AP_HAL::HAL &hal;
-
 /*
   update CAN airspeed
  */
@@ -23,7 +21,7 @@ void AP_Periph_FW::can_airspeed_update(void)
         return;
     }
 #if AP_PERIPH_PROBE_CONTINUOUS
-    if (option_is_set(PeriphOptions::PROBE_CONTINUOUS) && !hal.util->get_soft_armed() && !airspeed.healthy()) {
+    if (!airspeed.healthy()) {
         uint32_t now = AP_HAL::millis();
         static uint32_t last_probe_ms;
         if (now - last_probe_ms >= 1000) {
@@ -74,7 +72,7 @@ void AP_Periph_FW::can_airspeed_update(void)
     }
 #endif
 
-    uint8_t buffer[UAVCAN_EQUIPMENT_AIR_DATA_RAWAIRDATA_MAX_SIZE];
+    uint8_t buffer[UAVCAN_EQUIPMENT_AIR_DATA_RAWAIRDATA_MAX_SIZE] {};
     uint16_t total_size = uavcan_equipment_air_data_RawAirData_encode(&pkt, buffer, !periph.canfdout());
 
     canard_broadcast(UAVCAN_EQUIPMENT_AIR_DATA_RAWAIRDATA_SIGNATURE,
@@ -84,4 +82,4 @@ void AP_Periph_FW::can_airspeed_update(void)
                     total_size);
 }
 
-#endif // AP_PERIPH_AIRSPEED_ENABLED
+#endif // HAL_PERIPH_ENABLE_AIRSPEED

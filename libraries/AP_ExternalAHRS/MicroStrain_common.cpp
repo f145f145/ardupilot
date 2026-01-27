@@ -14,10 +14,9 @@
   support for MicroStrain MIP parsing
  */
 
-#define AP_MATH_ALLOW_DOUBLE_FUNCTIONS 1
+#define ALLOW_DOUBLE_MATH_FUNCTIONS
 
 #include "AP_ExternalAHRS_config.h"
-#include <AP_GPS/AP_GPS.h>
 
 #if AP_MICROSTRAIN_ENABLED
 
@@ -61,10 +60,6 @@ enum class FilterPacketField {
     NED_VELOCITY = 0x02,
     // https://s3.amazonaws.com/files.microstrain.com/GQ7+User+Manual/external_content/dcp/Data/filter_data/data/mip_field_filter_attitude_quaternion.htm
     ATTITUDE_QUAT = 0x03,
-    // https://s3.amazonaws.com/files.microstrain.com/GQ7+User+Manual/external_content/dcp/Data/0x82/data/0x08.htm
-    LLH_POSITION_UNCERTAINTY = 0x08,
-    // https://s3.amazonaws.com/files.microstrain.com/GQ7+User+Manual/external_content/dcp/Data/0x82/data/0x09.htm
-    NED_VELOCITY_UNCERTAINTY = 0x09,
     // https://s3.amazonaws.com/files.microstrain.com/GQ7+User+Manual/external_content/dcp/Data/shared_data/data/mip_field_shared_gps_timestamp.htm
     GPS_TIMESTAMP = 0xD3,
 };
@@ -217,29 +212,29 @@ void AP_MicroStrain::handle_gnss(const MicroStrain_Packet &packet)
         case GNSSPacketField::FIX_INFO: {
             switch ((GNSSFixType) packet.payload[i+2]) {
             case (GNSSFixType::FIX_RTK_FLOAT): {
-                gnss_data[gnss_instance].fix_type = AP_GPS_FixType::RTK_FLOAT;
+                gnss_data[gnss_instance].fix_type = GPS_FIX_TYPE_RTK_FLOAT;
                 break;
             }
             case (GNSSFixType::FIX_RTK_FIXED): {
-                gnss_data[gnss_instance].fix_type = AP_GPS_FixType::RTK_FIXED;
+                gnss_data[gnss_instance].fix_type = GPS_FIX_TYPE_RTK_FIXED;
                 break;
             }
             case (GNSSFixType::FIX_3D): {
-                gnss_data[gnss_instance].fix_type = AP_GPS_FixType::FIX_3D;
+                gnss_data[gnss_instance].fix_type = GPS_FIX_TYPE_3D_FIX;
                 break;
             }
             case (GNSSFixType::FIX_2D): {
-                gnss_data[gnss_instance].fix_type = AP_GPS_FixType::FIX_2D;
+                gnss_data[gnss_instance].fix_type = GPS_FIX_TYPE_2D_FIX;
                 break;
             }
             case (GNSSFixType::TIME_ONLY):
             case (GNSSFixType::NONE): {
-                gnss_data[gnss_instance].fix_type = AP_GPS_FixType::NONE;
+                gnss_data[gnss_instance].fix_type = GPS_FIX_TYPE_NO_FIX;
                 break;
             }
             default:
             case (GNSSFixType::INVALID): {
-                gnss_data[gnss_instance].fix_type = AP_GPS_FixType::NO_GPS;
+                gnss_data[gnss_instance].fix_type = GPS_FIX_TYPE_NO_GPS;
                 break;
             }
             }
@@ -298,28 +293,6 @@ void AP_MicroStrain::handle_filter(const MicroStrain_Packet &packet)
         case FilterPacketField::ATTITUDE_QUAT: {
             filter_data.attitude_quat = populate_quaternion(packet.payload, i+2);
             filter_data.attitude_quat.normalize();
-            break;
-        }
-        case FilterPacketField::LLH_POSITION_UNCERTAINTY: {
-            const float north_pos_acc = be32tofloat_ptr(packet.payload, i+2);
-            const float east_pos_acc = be32tofloat_ptr(packet.payload, i+6);
-            const float down_pos_acc = be32tofloat_ptr(packet.payload, i+10);
-            filter_data.ned_position_uncertainty = Vector3f(
-                north_pos_acc,
-                east_pos_acc,
-                down_pos_acc
-            );
-            break;
-        }
-        case FilterPacketField::NED_VELOCITY_UNCERTAINTY: {
-            const float north_vel_uncertainty = be32tofloat_ptr(packet.payload, i+2);
-            const float east_vel_uncertainty = be32tofloat_ptr(packet.payload, i+6);
-            const float down_vel_uncertainty = be32tofloat_ptr(packet.payload, i+10);
-            filter_data.ned_velocity_uncertainty = Vector3f(
-                north_vel_uncertainty,
-                east_vel_uncertainty,
-                down_vel_uncertainty
-            );
             break;
         }
         case FilterPacketField::FILTER_STATUS: {

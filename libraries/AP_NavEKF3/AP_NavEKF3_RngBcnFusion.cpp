@@ -3,57 +3,6 @@
 
 #if EK3_FEATURE_BEACON_FUSION
 
-#include <AP_DAL/AP_DAL.h>
-
-// initialise state:
-void NavEKF3_core::BeaconFusion::InitialiseVariables()
-{
-    memset((void *)&dataDelayed, 0, sizeof(dataDelayed));
-    lastPassTime_ms = 0;
-    testRatio = 0.0f;
-    health = false;
-    varInnov = 0.0f;
-    innov = 0.0f;
-    memset(&lastTime_ms, 0, sizeof(lastTime_ms));
-    dataToFuse = false;
-    vehiclePosNED.zero();
-    vehiclePosErr = 1.0f;
-    last3DmeasTime_ms = 0;
-    goodToAlign = false;
-    lastChecked = 0;
-    receiverPos.zero();
-    memset(&receiverPosCov, 0, sizeof(receiverPosCov));
-    alignmentStarted =  false;
-    alignmentCompleted = false;
-    lastIndex = 0;
-    posSum.zero();
-    numMeas = 0;
-    sum = 0.0f;
-    N = 0;
-    maxPosD = 0.0f;
-    minPosD = 0.0f;
-    posDownOffsetMax = 0.0f;
-    posOffsetMaxVar = 0.0f;
-    maxOffsetStateChangeFilt = 0.0f;
-    posDownOffsetMin = 0.0f;
-    posOffsetMinVar = 0.0f;
-    minOffsetStateChangeFilt = 0.0f;
-    fuseDataReportIndex = 0;
-    delete[] fusionReport;
-    fusionReport = nullptr;
-    numFusionReports = 0;
-    auto *beacon = dal.beacon();
-    if (beacon != nullptr) {
-        const uint8_t count = beacon->count();
-        fusionReport = NEW_NOTHROW BeaconFusion::FusionReport[count];
-        if (fusionReport != nullptr) {
-            numFusionReports = count;
-        }
-    }
-    posOffsetNED.zero();
-    originEstInit = false;
-}
-
 /********************************************************
 *                   FUSE MEASURED_DATA                  *
 ********************************************************/
@@ -67,7 +16,7 @@ void NavEKF3_core::SelectRngBcnFusion()
     // Determine if we need to fuse range beacon data on this time step
     if (rngBcn.dataToFuse) {
         if (PV_AidingMode == AID_ABSOLUTE) {
-            if ((frontend->sources.getPosXYSource(core_index) == AP_NavEKF_Source::SourceXY::BEACON) && rngBcn.alignmentCompleted) {
+            if ((frontend->sources.getPosXYSource() == AP_NavEKF_Source::SourceXY::BEACON) && rngBcn.alignmentCompleted) {
                 if (!rngBcn.originEstInit) {
                     rngBcn.originEstInit = true;
                     rngBcn.posOffsetNED.x = rngBcn.receiverPos.x - stateStruct.position.x;
@@ -236,7 +185,7 @@ void NavEKF3_core::FuseRngBcn()
             zero_range(&Kfusion[0], 16, 21);
         }
 
-        if (!inhibitWindStates && !treatWindStatesAsTruth) {
+        if (!inhibitWindStates) {
             Kfusion[22] = -t26*(P[22][7]*t4*t9+P[22][8]*t3*t9+P[22][9]*t2*t9);
             Kfusion[23] = -t26*(P[23][7]*t4*t9+P[23][8]*t3*t9+P[23][9]*t2*t9);
         } else {
@@ -260,20 +209,29 @@ void NavEKF3_core::FuseRngBcn()
             // restart the counter
             rngBcn.lastPassTime_ms = imuSampleTime_ms;
 
-            // correct the covariance P = (I - K*H)*P = P - K*H*P. take advantage of
-            // the zero elements of H to reduce the number of operations.
+            // correct the covariance P = (I - K*H)*P
+            // take advantage of the empty columns in KH to reduce the
+            // number of operations
             for (unsigned i = 0; i<=stateIndexLim; i++) {
-                // j as the inner loop allows the compiler to hoist the KH product
-                // to save computation, and do the inner indexing more efficiently.
-                for (unsigned j = 0; j<=stateIndexLim; j++) {
+                for (unsigned j = 0; j<=6; j++) {
+                    KH[i][j] = 0.0f;
+                }
+                for (unsigned j = 7; j<=9; j++) {
+                    KH[i][j] = Kfusion[i] * H_BCN[j];
+                }
+                for (unsigned j = 10; j<=23; j++) {
+                    KH[i][j] = 0.0f;
+                }
+            }
+            for (unsigned j = 0; j<=stateIndexLim; j++) {
+                for (unsigned i = 0; i<=stateIndexLim; i++) {
                     ftype res = 0;
-                    res += (Kfusion[i] * H_BCN[7]) * P[7][j];
-                    res += (Kfusion[i] * H_BCN[8]) * P[8][j];
-                    res += (Kfusion[i] * H_BCN[9]) * P[9][j];
+                    res += KH[i][7] * P[7][j];
+                    res += KH[i][8] * P[8][j];
+                    res += KH[i][9] * P[9][j];
                     KHP[i][j] = res;
                 }
             }
-
             // Check that we are not going to drive any variances negative and skip the update if so
             bool healthyFusion = true;
             for (uint8_t i= 0; i<=stateIndexLim; i++) {
@@ -309,13 +267,12 @@ void NavEKF3_core::FuseRngBcn()
         }
 
         // Update the fusion report
-        if (rngBcn.dataDelayed.beacon_ID < rngBcn.numFusionReports) {
-            auto &report = rngBcn.fusionReport[rngBcn.dataDelayed.beacon_ID];
-            report.beaconPosNED = rngBcn.dataDelayed.beacon_posNED;
-            report.innov = rngBcn.innov;
-            report.innovVar = rngBcn.varInnov;
-            report.rng = rngBcn.dataDelayed.rng;
-            report.testRatio = rngBcn.testRatio;
+        if (rngBcn.fusionReport && rngBcn.dataDelayed.beacon_ID < dal.beacon()->count()) {
+            rngBcn.fusionReport[rngBcn.dataDelayed.beacon_ID].beaconPosNED = rngBcn.dataDelayed.beacon_posNED;
+            rngBcn.fusionReport[rngBcn.dataDelayed.beacon_ID].innov = rngBcn.innov;
+            rngBcn.fusionReport[rngBcn.dataDelayed.beacon_ID].innovVar = rngBcn.varInnov;
+            rngBcn.fusionReport[rngBcn.dataDelayed.beacon_ID].rng = rngBcn.dataDelayed.rng;
+            rngBcn.fusionReport[rngBcn.dataDelayed.beacon_ID].testRatio = rngBcn.testRatio;
         }
     }
 }
@@ -498,16 +455,18 @@ void NavEKF3_core::FuseRngBcnStatic()
             rngBcn.receiverPos.y -= K_RNG[1] * rngBcn.innov;
             rngBcn.receiverPos.z -= K_RNG[2] * rngBcn.innov;
 
-            // correct the covariance P = (I - K*H)*P = P - K*H*P. take advantage of
-            // the zero elements of H to reduce the number of operations.
+            // calculate the covariance correction
             for (unsigned i = 0; i<=2; i++) {
-                // j as the inner loop allows the compiler to hoist the KH product
-                // to save computation, and do the inner indexing more efficiently.
                 for (unsigned j = 0; j<=2; j++) {
+                    KH[i][j] = K_RNG[i] * H_RNG[j];
+                }
+            }
+            for (unsigned j = 0; j<=2; j++) {
+                for (unsigned i = 0; i<=2; i++) {
                     ftype res = 0;
-                    res += (K_RNG[i] * H_RNG[0]) * rngBcn.receiverPosCov[0][j];
-                    res += (K_RNG[i] * H_RNG[1]) * rngBcn.receiverPosCov[1][j];
-                    res += (K_RNG[i] * H_RNG[2]) * rngBcn.receiverPosCov[2][j];
+                    res += KH[i][0] * rngBcn.receiverPosCov[0][j];
+                    res += KH[i][1] * rngBcn.receiverPosCov[1][j];
+                    res += KH[i][2] * rngBcn.receiverPosCov[2][j];
                     KHP[i][j] = res;
                 }
             }
@@ -546,13 +505,12 @@ void NavEKF3_core::FuseRngBcnStatic()
             rngBcn.alignmentCompleted = true;
         }
         // Update the fusion report
-        if (rngBcn.dataDelayed.beacon_ID < rngBcn.numFusionReports) {
-            auto &report = rngBcn.fusionReport[rngBcn.dataDelayed.beacon_ID];
-            report.beaconPosNED = rngBcn.dataDelayed.beacon_posNED;
-            report.innov = rngBcn.innov;
-            report.innovVar = rngBcn.varInnov;
-            report.rng = rngBcn.dataDelayed.rng;
-            report.testRatio = rngBcn.testRatio;
+        if (rngBcn.fusionReport && rngBcn.dataDelayed.beacon_ID < dal.beacon()->count()) {
+            rngBcn.fusionReport[rngBcn.dataDelayed.beacon_ID].beaconPosNED = rngBcn.dataDelayed.beacon_posNED;
+            rngBcn.fusionReport[rngBcn.dataDelayed.beacon_ID].innov = rngBcn.innov;
+            rngBcn.fusionReport[rngBcn.dataDelayed.beacon_ID].innovVar = rngBcn.varInnov;
+            rngBcn.fusionReport[rngBcn.dataDelayed.beacon_ID].rng = rngBcn.dataDelayed.rng;
+            rngBcn.fusionReport[rngBcn.dataDelayed.beacon_ID].testRatio = rngBcn.testRatio;
         }
     }
 }

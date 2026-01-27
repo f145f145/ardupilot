@@ -18,9 +18,13 @@
 
 #pragma once
 
-#include "SIM_config.h"
+#include <AP_HAL/AP_HAL_Boards.h>
 
-#if AP_SIM_SCRIMMAGE_ENABLED
+#ifndef HAL_SIM_SCRIMMAGE_ENABLED
+#define HAL_SIM_SCRIMMAGE_ENABLED (CONFIG_HAL_BOARD == HAL_BOARD_SITL)
+#endif
+
+#if HAL_SIM_SCRIMMAGE_ENABLED
 
 #include <string>
 
@@ -42,7 +46,7 @@ public:
 
     /* static object creator */
     static Aircraft *create(const char *frame_str) {
-        return NEW_NOTHROW Scrimmage(frame_str);
+        return new Scrimmage(frame_str);
     }
 
     /*  Create and set in/out socket for extenal simulator */
@@ -86,4 +90,4 @@ private:
 
 } // namespace SITL
 
-#endif  // AP_SIM_SCRIMMAGE_ENABLED
+#endif  // HAL_SIM_SCRIMMAGE_ENABLED

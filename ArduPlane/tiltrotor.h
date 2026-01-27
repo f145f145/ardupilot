@@ -16,7 +16,6 @@
 
 #include <AP_Param/AP_Param.h>
 #include "transition.h"
-#include <AP_Logger/LogStructure.h>
 
 class QuadPlane;
 class AP_MotorsMulticopter;
@@ -70,12 +69,6 @@ public:
     // always return true if not enabled or not a continuous type
     bool tilt_angle_achieved() const { return !enabled() || (type != TILT_TYPE_CONTINUOUS) || angle_achieved; }
 
-    // throttle of tilting motors used for forward flight
-    bool get_forward_throttle(float &throttle) const;
-
-    // Write tiltrotor specific log
-    void write_log();
-
     AP_Int8 enable;
     AP_Int16 tilt_mask;
     AP_Int16 max_rate_up_dps;
@@ -89,7 +82,7 @@ public:
 
     float current_tilt;
     float current_throttle;
-    bool _motors_active;
+    bool _motors_active:1;
     float transition_yaw_cd;
     uint32_t transition_yaw_set_ms;
     bool _is_vectored;
@@ -105,15 +98,6 @@ public:
 
 private:
 
-    // Tiltrotor specific log message
-    struct PACKED log_tiltrotor {
-        LOG_PACKET_HEADER;
-        uint64_t time_us;
-        float current_tilt;
-        float front_left_tilt;
-        float front_right_tilt;
-    };
-
     bool setup_complete;
 
     // true if a fixed forward motor is setup
@@ -126,7 +110,7 @@ private:
     // with slow tilt rates the tilt angle can lag
     bool angle_achieved;
 
-    // references for convenience
+    // refences for convenience
     QuadPlane& quadplane;
     AP_MotorsMulticopter*& motors;
 
@@ -145,11 +129,6 @@ public:
     bool update_yaw_target(float& yaw_target_cd) override;
 
     bool show_vtol_view() const override;
-
-    bool use_multirotor_control_in_fwd_transition() const override;
-
-    // Return true if forward throttle should be allowed for position control, see Q_FWD_THR_USE
-    virtual bool allow_vfwd() const override;
 
 private:
 

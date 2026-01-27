@@ -25,7 +25,6 @@
 #include <AP_Airspeed/AP_Airspeed.h>
 #include <AP_InertialSensor/AP_InertialSensor.h>
 #include <AP_Common/Location.h>
-#include <AP_NavEKF/AP_NavEKF_Source.h>
 
 #define AP_AHRS_TRIM_LIMIT 10.0f        // maximum trim angle in degrees
 #define AP_AHRS_RP_P_MIN   0.05f        // minimum value for AHRS_RP_P parameter
@@ -51,53 +50,14 @@ public:
 
     // structure to retrieve results from backends:
     struct Estimates {
-        // if attitude_valid is true then all of the
-        // eulers/quaternion/matrix must be valid:
-        bool attitude_valid;
         float roll_rad;
         float pitch_rad;
         float yaw_rad;
         Matrix3f dcm_matrix;
-        Quaternion quaternion;
-
         Vector3f gyro_estimate;
         Vector3f gyro_drift;
         Vector3f accel_ef;
         Vector3f accel_bias;
-
-        // a ground velocity in meters/second, North/East/Down
-        Vector3f velocity_NED;
-        bool velocity_NED_valid;
-        // return a ground velocity in meters/second, North/East/Down
-        bool get_velocity_NED(Vector3f &vel) const WARN_IF_UNUSED {
-            if (!velocity_NED_valid) {
-                return false;
-            }
-            vel = velocity_NED;
-            return true;
-        };
-
-        // a derivative of the vertical position in m/s which is
-        // kinematically consistent with the vertical position is
-        // required by some control loops.
-        // This is different to the vertical velocity from the EKF
-        // which is not always consistent with the vertical position
-        // due to the various errors that are being corrected for.
-        float vert_pos_rate_D;
-        bool vert_pos_rate_D_valid;
-        // Get a derivative of the vertical position in m/s which is
-        // kinematically consistent with the vertical position is
-        // required by some control loops.
-        // This is different to the vertical velocity from the EKF
-        // which is not always consistent with the vertical position
-        // due to the various errors that are being corrected for.
-        bool get_vert_pos_rate_D(float &velocity) const {
-            if (!vert_pos_rate_D_valid) {
-                return false;
-            }
-            velocity = vert_pos_rate_D;
-            return true;
-        }
 
         Location location;
         bool location_valid;
@@ -111,10 +71,22 @@ public:
     // init sets up INS board orientation
     virtual void init();
 
+    // return the index of the primary core or -1 if no primary core selected
+    virtual int8_t get_primary_core_index() const { return -1; }
+
+    // get the index of the current primary accelerometer sensor
+    virtual uint8_t get_primary_accel_index(void) const {
+#if AP_INERTIALSENSOR_ENABLED
+        return AP::ins().get_primary_accel();
+#else
+        return 0;
+#endif
+    }
+
     // get the index of the current primary gyro sensor
     virtual uint8_t get_primary_gyro_index(void) const {
 #if AP_INERTIALSENSOR_ENABLED
-        return AP::ins().get_first_usable_gyro();
+        return AP::ins().get_primary_gyro();
 #else
         return 0;
 #endif
@@ -129,6 +101,9 @@ public:
     // requires_position should be true if horizontal position configuration should be checked
     virtual bool pre_arm_check(bool requires_position, char *failure_msg, uint8_t failure_msg_len) const = 0;
 
+    // check all cores providing consistent attitudes for prearm checks
+    virtual bool attitudes_consistent(char *failure_msg, const uint8_t failure_msg_len) const { return true; }
+
     // see if EKF lane switching is possible to avoid EKF failsafe
     virtual void check_lane_switch(void) {}
 
@@ -142,7 +117,7 @@ public:
     virtual void request_yaw_reset(void) {}
 
     // set position, velocity and yaw sources to either 0=primary, 1=secondary, 2=tertiary
-    virtual void set_posvelyaw_source_set(AP_NavEKF_Source::SourceSetSelection source_set_idx) {}
+    virtual void set_posvelyaw_source_set(uint8_t source_set_idx) {}
 
     // reset the current gyro drift estimate
     //  should be called if gyro offsets are recalculated
@@ -159,22 +134,27 @@ public:
 
     // return an airspeed estimate if available. return true
     // if we have an estimate
-    virtual bool airspeed_EAS(float &airspeed_ret) const WARN_IF_UNUSED { return false; }
-    virtual bool airspeed_EAS(uint8_t airspeed_index, float &airspeed_ret) const { return false; }
+    virtual bool airspeed_estimate(float &airspeed_ret) const WARN_IF_UNUSED { return false; }
+    virtual bool airspeed_estimate(uint8_t airspeed_index, float &airspeed_ret) const { return false; }
 
     // return a true airspeed estimate (navigation airspeed) if
     // available. return true if we have an estimate
-    bool airspeed_TAS(float &airspeed_ret) const WARN_IF_UNUSED {
-        if (!airspeed_EAS(airspeed_ret)) {
+    bool airspeed_estimate_true(float &airspeed_ret) const WARN_IF_UNUSED {
+        if (!airspeed_estimate(airspeed_ret)) {
             return false;
         }
         airspeed_ret *= get_EAS2TAS();
         return true;
     }
 
+    // return estimate of true airspeed vector in body frame in m/s
+    // returns false if estimate is unavailable
+    virtual bool airspeed_vector_true(Vector3f &vec) const WARN_IF_UNUSED {
+        return false;
+    }
+
     // get apparent to true airspeed ratio
     static float get_EAS2TAS(void);
-    static float get_TAS2EAS(void) { return 1.0/get_EAS2TAS(); }
 
     // return true if airspeed comes from an airspeed sensor, as
     // opposed to an IMU estimate
@@ -201,6 +181,31 @@ public:
     // return a ground vector estimate in meters/second, in North/East order
     virtual Vector2f groundspeed_vector(void) = 0;
 
+    // return a ground velocity in meters/second, North/East/Down
+    // order. This will only be accurate if have_inertial_nav() is
+    // true
+    virtual bool get_velocity_NED(Vector3f &vec) const WARN_IF_UNUSED {
+        return false;
+    }
+
+    // Get a derivative of the vertical position in m/s which is kinematically consistent with the vertical position is required by some control loops.
+    // This is different to the vertical velocity from the EKF which is not always consistent with the vertical position due to the various errors that are being corrected for.
+    virtual bool get_vert_pos_rate_D(float &velocity) const = 0;
+
+    // returns the estimated magnetic field offsets in body frame
+    virtual bool get_mag_field_correction(Vector3f &ret) const WARN_IF_UNUSED {
+        return false;
+    }
+
+    virtual bool get_mag_field_NED(Vector3f &vec) const {
+        return false;
+    }
+
+    virtual bool get_mag_offsets(uint8_t mag_idx, Vector3f &magOffsets) const {
+        return false;
+    }
+
+    //
     virtual bool set_origin(const Location &loc) {
         return false;
     }
@@ -209,24 +214,38 @@ public:
     // return a position relative to origin in meters, North/East/Down
     // order. This will only be accurate if have_inertial_nav() is
     // true
-    virtual bool get_relative_position_NED_origin(Vector3p &vec) const WARN_IF_UNUSED {
+    virtual bool get_relative_position_NED_origin(Vector3f &vec) const WARN_IF_UNUSED {
         return false;
     }
 
     // return a position relative to origin in meters, North/East
     // order. Return true if estimate is valid
-    virtual bool get_relative_position_NE_origin(Vector2p &vecNE) const WARN_IF_UNUSED {
+    virtual bool get_relative_position_NE_origin(Vector2f &vecNE) const WARN_IF_UNUSED {
         return false;
     }
 
     // return a Down position relative to origin in meters
     // Return true if estimate is valid
-    virtual bool get_relative_position_D_origin(postype_t &posD) const WARN_IF_UNUSED {
+    virtual bool get_relative_position_D_origin(float &posD) const WARN_IF_UNUSED {
         return false;
+    }
+
+    // return ground speed estimate in meters/second. Used by ground vehicles.
+    float groundspeed(void) {
+        return groundspeed_vector().length();
     }
 
     // return true if we will use compass for yaw
     virtual bool use_compass(void) = 0;
+
+    // return the quaternion defining the rotation from NED to XYZ (body) axes
+    virtual bool get_quaternion(Quaternion &quat) const WARN_IF_UNUSED = 0;
+
+    // return true if the AHRS object supports inertial navigation,
+    // with very accurate position and velocity
+    virtual bool have_inertial_nav(void) const {
+        return false;
+    }
 
     // is the AHRS subsystem healthy?
     virtual bool healthy(void) const = 0;

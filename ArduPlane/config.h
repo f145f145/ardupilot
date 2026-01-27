@@ -2,6 +2,14 @@
 
 #include "defines.h"
 
+// Just so that it's completely clear...
+#define ENABLED                 1
+#define DISABLED                0
+
+// this avoids a very common config error
+#define ENABLE ENABLED
+#define DISABLE DISABLED
+
 //////////////////////////////////////////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 // HARDWARE CONFIGURATION AND CONNECTIONS
@@ -9,7 +17,7 @@
 //////////////////////////////////////////////////////////////////////////////
 
 #ifdef CONFIG_APM_HARDWARE
-#error CONFIG_APM_HARDWARE option is deprecated! use CONFIG_HAL_BOARD instead.
+#error CONFIG_APM_HARDWARE option is depreated! use CONFIG_HAL_BOARD instead.
 #endif
 
 #ifndef MAV_SYSTEM_ID
@@ -138,11 +146,8 @@
 #ifndef THROTTLE_MIN
  # define THROTTLE_MIN                   0 // percent
 #endif
-#ifdef THROTTLE_CRUISE
-#error THROTTLE_CRUISE was renamed to AP_PLANE_TRIM_THROTTLE_DEFAULT
-#endif
-#ifndef AP_PLANE_TRIM_THROTTLE_DEFAULT
- # define AP_PLANE_TRIM_THROTTLE_DEFAULT                45
+#ifndef THROTTLE_CRUISE
+ # define THROTTLE_CRUISE                45
 #endif
 #ifndef THROTTLE_MAX
  # define THROTTLE_MAX                   100
@@ -208,8 +213,22 @@
  # define FENCE_TRIGGERED_PIN -1
 #endif
 
-#ifndef AP_PLANE_OFFBOARD_GUIDED_SLEW_ENABLED
- #define AP_PLANE_OFFBOARD_GUIDED_SLEW_ENABLED 1
+//////////////////////////////////////////////////////////////////////////////
+// Parachute release
+#ifndef PARACHUTE
+#define PARACHUTE HAL_PARACHUTE_ENABLED
+#endif
+
+#ifndef STATS_ENABLED
+ # define STATS_ENABLED ENABLED
+#endif
+
+#ifndef OSD_ENABLED
+ #define OSD_ENABLED DISABLED
+#endif
+
+#ifndef OFFBOARD_GUIDED
+ #define OFFBOARD_GUIDED 1
 #endif
 
 //////////////////////////////////////////////////////////////////////////////

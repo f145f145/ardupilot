@@ -1,19 +1,12 @@
 #include "Copter.h"
 #include <AP_Notify/AP_Notify.h>
 
-#if HAL_ADSB_ENABLED || AP_ADSB_AVOIDANCE_ENABLED
+#if HAL_ADSB_ENABLED
 void Copter::avoidance_adsb_update(void)
 {
-#if HAL_ADSB_ENABLED
     adsb.update();
-#endif  // HAL_ADSB_ENABLED
-#if AP_ADSB_AVOIDANCE_ENABLED
     avoidance_adsb.update();
-#endif  // AP_ADSB_AVOIDANCE_ENABLED
 }
-#endif  // HAL_ADSB_ENABLED || AP_ADSB_AVOIDANCE_ENABLED
-
-#if AP_ADSB_AVOIDANCE_ENABLED
 
 #include <stdio.h>
 
@@ -32,7 +25,7 @@ MAV_COLLISION_ACTION AP_Avoidance_Copter::handle_avoidance(const AP_Avoidance::O
 
     // take no action in some flight modes
     if (copter.flightmode->mode_number() == Mode::Number::LAND ||
-#if MODE_THROW_ENABLED
+#if MODE_THROW_ENABLED == ENABLED
         copter.flightmode->mode_number() == Mode::Number::THROW ||
 #endif
         copter.flightmode->mode_number() == Mode::Number::FLIP) {
@@ -153,11 +146,11 @@ void AP_Avoidance_Copter::set_mode_else_try_RTL_else_LAND(Mode::Number mode)
     }
 }
 
-float AP_Avoidance_Copter::get_altitude_minimum_m() const
+int32_t AP_Avoidance_Copter::get_altitude_minimum() const
 {
-#if MODE_RTL_ENABLED
-    // do not descend if below RTL_ALT_M
-    return copter.mode_rtl.get_altitude_m();
+#if MODE_RTL_ENABLED == ENABLED
+    // do not descend if below RTL alt
+    return copter.g.rtl_altitude;
 #else
     return 0;
 #endif
@@ -193,19 +186,19 @@ bool AP_Avoidance_Copter::handle_avoidance_vertical(const AP_Avoidance::Obstacle
     }
 
     // get best vector away from obstacle
-    Vector3f velocity_neu_ms;
+    Vector3f velocity_neu;
     if (should_climb) {
-        velocity_neu_ms.z = copter.wp_nav->get_default_speed_up_ms();
+        velocity_neu.z = copter.wp_nav->get_default_speed_up();
     } else {
-        velocity_neu_ms.z = -copter.wp_nav->get_default_speed_down_ms();
+        velocity_neu.z = -copter.wp_nav->get_default_speed_down();
         // do not descend if below minimum altitude
-        if (copter.current_loc.alt * 0.01 < get_altitude_minimum_m()) {
-            velocity_neu_ms.z = 0.0f;
+        if (copter.current_loc.alt < get_altitude_minimum()) {
+            velocity_neu.z = 0.0f;
         }
     }
 
     // send target velocity
-    copter.mode_avoid_adsb.set_velocity_NEU_ms(velocity_neu_ms);
+    copter.mode_avoid_adsb.set_velocity(velocity_neu);
     return true;
 }
 
@@ -217,21 +210,21 @@ bool AP_Avoidance_Copter::handle_avoidance_horizontal(const AP_Avoidance::Obstac
     }
 
     // get best vector away from obstacle
-    Vector3f velocity_neu_ms;
-    if (get_vector_perpendicular(obstacle, velocity_neu_ms)) {
+    Vector3f velocity_neu;
+    if (get_vector_perpendicular(obstacle, velocity_neu)) {
         // remove vertical component
-        velocity_neu_ms.z = 0.0f;
+        velocity_neu.z = 0.0f;
         // check for divide by zero
-        if (is_zero(velocity_neu_ms.x) && is_zero(velocity_neu_ms.y)) {
+        if (is_zero(velocity_neu.x) && is_zero(velocity_neu.y)) {
             return false;
         }
         // re-normalise
-        velocity_neu_ms.normalize();
+        velocity_neu.normalize();
         // convert horizontal components to velocities
-        velocity_neu_ms.x *= copter.wp_nav->get_default_speed_NE_ms();
-        velocity_neu_ms.y *= copter.wp_nav->get_default_speed_NE_ms();
+        velocity_neu.x *= copter.wp_nav->get_default_speed_xy();
+        velocity_neu.y *= copter.wp_nav->get_default_speed_xy();
         // send target velocity
-        copter.mode_avoid_adsb.set_velocity_NEU_ms(velocity_neu_ms);
+        copter.mode_avoid_adsb.set_velocity(velocity_neu);
         return true;
     }
 
@@ -247,28 +240,27 @@ bool AP_Avoidance_Copter::handle_avoidance_perpendicular(const AP_Avoidance::Obs
     }
 
     // get best vector away from obstacle
-    Vector3f velocity_neu_ms;
-    if (get_vector_perpendicular(obstacle, velocity_neu_ms)) {
+    Vector3f velocity_neu;
+    if (get_vector_perpendicular(obstacle, velocity_neu)) {
         // convert horizontal components to velocities
-        velocity_neu_ms.x *= copter.wp_nav->get_default_speed_NE_ms();
-        velocity_neu_ms.y *= copter.wp_nav->get_default_speed_NE_ms();
+        velocity_neu.x *= copter.wp_nav->get_default_speed_xy();
+        velocity_neu.y *= copter.wp_nav->get_default_speed_xy();
         // use up and down waypoint speeds
-        if (velocity_neu_ms.z > 0.0f) {
-            velocity_neu_ms.z *= copter.wp_nav->get_default_speed_up_ms();
+        if (velocity_neu.z > 0.0f) {
+            velocity_neu.z *= copter.wp_nav->get_default_speed_up();
         } else {
-            velocity_neu_ms.z *= copter.wp_nav->get_default_speed_down_ms();
+            velocity_neu.z *= copter.wp_nav->get_default_speed_down();
             // do not descend if below minimum altitude
-            if (copter.current_loc.alt * 0.01 < get_altitude_minimum_m()) {
-                velocity_neu_ms.z = 0.0f;
+            if (copter.current_loc.alt < get_altitude_minimum()) {
+                velocity_neu.z = 0.0f;
             }
         }
         // send target velocity
-        copter.mode_avoid_adsb.set_velocity_NEU_ms(velocity_neu_ms);
+        copter.mode_avoid_adsb.set_velocity(velocity_neu);
         return true;
     }
 
     // if we got this far we failed to set the new target
     return false;
 }
-
-#endif  // AP_ADSB_AVOIDANCE_ENABLED
+#endif

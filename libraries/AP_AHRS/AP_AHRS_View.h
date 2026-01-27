@@ -21,6 +21,7 @@
  */
 
 #include "AP_AHRS.h"
+#include <AP_Motors/AP_Motors.h>
 
 // fwd declarations to avoid include errors
 class AC_AttitudeControl;
@@ -59,11 +60,6 @@ public:
     // apply pitch trim
     void set_pitch_trim(float trim_deg);
 
-    // roll/pitch/yaw euler angles, all in radians
-    float get_roll_rad() const { return roll; }
-    float get_pitch_rad() const { return pitch; }
-    float get_yaw_rad() const { return yaw; }
-
     // helper trig value accessors
     float cos_roll() const {
         return trig.cos_roll;
@@ -97,12 +93,12 @@ public:
         return ahrs.wind_estimate(wind);
     }
 
-    bool airspeed_EAS(float &airspeed_ret) const WARN_IF_UNUSED {
-        return ahrs.airspeed_EAS(airspeed_ret);
+    bool airspeed_estimate(float &airspeed_ret) const WARN_IF_UNUSED {
+        return ahrs.airspeed_estimate(airspeed_ret);
     }
 
-    bool airspeed_TAS(float &airspeed_ret) const WARN_IF_UNUSED {
-        return ahrs.airspeed_TAS(airspeed_ret);
+    bool airspeed_estimate_true(float &airspeed_ret) const WARN_IF_UNUSED {
+        return ahrs.airspeed_estimate_true(airspeed_ret);
     }
 
     float get_EAS2TAS(void) const {
@@ -121,24 +117,24 @@ public:
         return ahrs.get_relative_position_NED_home(vec);
     }
 
-    bool get_relative_position_NED_origin_float(Vector3f &vec) const WARN_IF_UNUSED {
-        return ahrs.get_relative_position_NED_origin_float(vec);
+    bool get_relative_position_NED_origin(Vector3f &vec) const WARN_IF_UNUSED {
+        return ahrs.get_relative_position_NED_origin(vec);
     }
 
     bool get_relative_position_NE_home(Vector2f &vecNE) const WARN_IF_UNUSED {
         return ahrs.get_relative_position_NE_home(vecNE);
     }
 
-    bool get_relative_position_NE_origin_float(Vector2f &vecNE) const WARN_IF_UNUSED {
-        return ahrs.get_relative_position_NE_origin_float(vecNE);
+    bool get_relative_position_NE_origin(Vector2f &vecNE) const WARN_IF_UNUSED {
+        return ahrs.get_relative_position_NE_origin(vecNE);
     }
 
     void get_relative_position_D_home(float &posD) const {
         ahrs.get_relative_position_D_home(posD);
     }
 
-    bool get_relative_position_D_origin_float(float &posD) const WARN_IF_UNUSED {
-        return ahrs.get_relative_position_D_origin_float(posD);
+    bool get_relative_position_D_origin(float &posD) const WARN_IF_UNUSED {
+        return ahrs.get_relative_position_D_origin(posD);
     }
 
     float groundspeed(void) {
@@ -179,6 +175,8 @@ public:
 
     // Logging Functions
     void Write_AttitudeView(const Vector3f &targets) const;    
+    void Write_Rate( const AP_Motors &motors, const AC_AttitudeControl &attitude_control,
+                        const AC_PosControl &pos_control) const;
 
     float roll;
     float pitch;

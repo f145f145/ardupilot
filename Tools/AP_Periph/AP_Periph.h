@@ -6,14 +6,12 @@
 #include <AP_GPS/AP_GPS.h>
 #include <AP_Compass/AP_Compass.h>
 #include <AP_Baro/AP_Baro.h>
-#include <AP_InertialSensor/AP_InertialSensor.h>
 #include "SRV_Channel/SRV_Channel.h"
 #include <AP_Notify/AP_Notify.h>
 #include <AP_Logger/AP_Logger.h>
 #include <AP_BattMonitor/AP_BattMonitor.h>
 #include <AP_Airspeed/AP_Airspeed.h>
 #include <AP_RangeFinder/AP_RangeFinder.h>
-#include <AP_RangeFinder/AP_RangeFinder_Backend.h>
 #include <AP_Proximity/AP_Proximity.h>
 #include <AP_EFI/AP_EFI.h>
 #include <AP_KDECAN/AP_KDECAN.h>
@@ -34,41 +32,33 @@
 #if HAL_WITH_ESC_TELEM
 #include <AP_ESC_Telem/AP_ESC_Telem.h>
 #endif
-#if AP_PERIPH_RTC_ENABLED
+#ifdef HAL_PERIPH_ENABLE_RTC
 #include <AP_RTC/AP_RTC.h>
 #endif
 #include <AP_RCProtocol/AP_RCProtocol_config.h>
 #include "rc_in.h"
 #include "batt_balance.h"
-#include "battery_tag.h"
-#include "battery_bms.h"
-#include "actuator_telem.h"
 #include "networking.h"
 #include "serial_options.h"
 #if AP_SIM_ENABLED
 #include <SITL/SITL.h>
 #endif
 #include <AP_AHRS/AP_AHRS.h>
-#include <AP_DAC/AP_DAC.h>
 
-#if AP_PERIPH_RELAY_ENABLED
-#if AP_PERIPH_PWM_HARDPOINT_ENABLED
+#ifdef HAL_PERIPH_ENABLE_RELAY
+#ifdef HAL_PERIPH_ENABLE_PWM_HARDPOINT
     #error "Relay and PWM_HARDPOINT both use hardpoint message"
 #endif
 #include <AP_Relay/AP_Relay.h>
 #if !AP_RELAY_ENABLED
-    #error "AP_PERIPH_RELAY_ENABLED requires AP_RELAY_ENABLED"
+    #error "HAL_PERIPH_ENABLE_RELAY requires AP_RELAY_ENABLED"
 #endif
-#endif
-
-#if AP_PERIPH_DEVICE_TEMPERATURE_ENABLED && !AP_TEMPERATURE_SENSOR_ENABLED
-    #error "AP_PERIPH_DEVICE_TEMPERATURE_ENABLED requires AP_TEMPERATURE_SENSOR_ENABLED"
 #endif
 
 #include <AP_NMEA_Output/AP_NMEA_Output.h>
-#if HAL_NMEA_OUTPUT_ENABLED && !(HAL_GCS_ENABLED && AP_PERIPH_GPS_ENABLED)
+#if HAL_NMEA_OUTPUT_ENABLED && !(HAL_GCS_ENABLED && defined(HAL_PERIPH_ENABLE_GPS))
     // Needs SerialManager + (AHRS or GPS)
-    #error "AP_NMEA_Output requires Serial/GCS and either AHRS or GPS. Needs HAL_GCS_ENABLED and AP_PERIPH_GPS_ENABLED"
+    #error "AP_NMEA_Output requires Serial/GCS and either AHRS or GPS. Needs HAL_GCS_ENABLED and HAL_PERIPH_ENABLE_GPS"
 #endif
 
 #if HAL_GCS_ENABLED
@@ -77,39 +67,36 @@
 
 #include "esc_apd_telem.h"
 
-#define AP_PERIPH_HAVE_LED_WITHOUT_NOTIFY (defined(HAL_PERIPH_NEOPIXEL_COUNT_WITHOUT_NOTIFY) || AP_PERIPH_NCP5623_LED_WITHOUT_NOTIFY_ENABLED || AP_PERIPH_NCP5623_BGR_LED_WITHOUT_NOTIFY_ENABLED || AP_PERIPH_TOSHIBA_LED_WITHOUT_NOTIFY_ENABLED)
-
-#if AP_PERIPH_NOTIFY_ENABLED
-    #if AP_PERIPH_BUZZER_WITHOUT_NOTIFY_ENABLED
-        #error "You cannot enable AP_PERIPH_NOTIFY_ENABLED and AP_PERIPH_BUZZER_WITHOUT_NOTIFY_ENABLED at the same time. Notify already includes it"
-    #endif
-    #if AP_PERIPH_HAVE_LED_WITHOUT_NOTIFY
-        #error "You cannot enable AP_PERIPH_NOTIFY_ENABLED and any AP_PERIPH_<device>_LED_WITHOUT_NOTIFY_ENABLED at the same time. Notify already includes them all"
-    #endif
-    #ifdef HAL_PERIPH_NEOPIXEL_CHAN_WITHOUT_NOTIFY
-        #error "You cannot use AP_PERIPH_NOTIFY_ENABLED and HAL_PERIPH_NEOPIXEL_CHAN_WITHOUT_NOTIFY at the same time. Notify already includes it. Set param OUTx_FUNCTION=120"
-    #endif
+#if defined(HAL_PERIPH_NEOPIXEL_COUNT_WITHOUT_NOTIFY) || defined(HAL_PERIPH_ENABLE_NCP5623_LED_WITHOUT_NOTIFY) || defined(HAL_PERIPH_ENABLE_NCP5623_BGR_LED_WITHOUT_NOTIFY) || defined(HAL_PERIPH_ENABLE_TOSHIBA_LED_WITHOUT_NOTIFY)
+#define AP_PERIPH_HAVE_LED_WITHOUT_NOTIFY
 #endif
 
-#if AP_PERIPH_RPM_STREAM_ENABLED && !AP_PERIPH_RPM_ENABLED
-    #error "AP_PERIPH_RPM_STREAM_ENABLED requires AP_PERIPH_RPM_ENABLED"
+#ifdef HAL_PERIPH_ENABLE_NOTIFY
+    #if !defined(HAL_PERIPH_ENABLE_RC_OUT) && !defined(HAL_PERIPH_NOTIFY_WITHOUT_RCOUT)
+        #error "HAL_PERIPH_ENABLE_NOTIFY requires HAL_PERIPH_ENABLE_RC_OUT"
+    #endif
+    #ifdef HAL_PERIPH_ENABLE_BUZZER_WITHOUT_NOTIFY
+        #error "You cannot enable HAL_PERIPH_ENABLE_NOTIFY and HAL_PERIPH_ENABLE_BUZZER_WITHOUT_NOTIFY at the same time. Notify already includes it"
+    #endif
+    #ifdef AP_PERIPH_HAVE_LED_WITHOUT_NOTIFY
+        #error "You cannot enable HAL_PERIPH_ENABLE_NOTIFY and any HAL_PERIPH_ENABLE_<device>_LED_WITHOUT_NOTIFY at the same time. Notify already includes them all"
+    #endif
+    #ifdef HAL_PERIPH_NEOPIXEL_CHAN_WITHOUT_NOTIFY
+        #error "You cannot use HAL_PERIPH_ENABLE_NOTIFY and HAL_PERIPH_NEOPIXEL_CHAN_WITHOUT_NOTIFY at the same time. Notify already includes it. Set param OUTx_FUNCTION=120"
+    #endif
 #endif
 
 #ifndef AP_PERIPH_SAFETY_SWITCH_ENABLED
-#define AP_PERIPH_SAFETY_SWITCH_ENABLED AP_PERIPH_RC_OUT_ENABLED
+#define AP_PERIPH_SAFETY_SWITCH_ENABLED defined(HAL_PERIPH_ENABLE_RC_OUT)
 #endif
 
 #ifndef HAL_PERIPH_CAN_MIRROR
 #define HAL_PERIPH_CAN_MIRROR 0
 #endif
 
-#ifndef AP_SIM_PARAM_ENABLED
-#define AP_SIM_PARAM_ENABLED AP_SIM_ENABLED
-#endif
-
 #if defined(HAL_PERIPH_LISTEN_FOR_SERIAL_UART_REBOOT_CMD_PORT) && !defined(HAL_DEBUG_BUILD) && !defined(HAL_PERIPH_LISTEN_FOR_SERIAL_UART_REBOOT_NON_DEBUG)
 /* this checking for reboot can lose bytes on GPS modules and other
- * serial devices. It is really only relevant on a debug build if you
+ * serial devices. It is really only relevent on a debug build if you
  * really want it for non-debug build then define
  * HAL_PERIPH_LISTEN_FOR_SERIAL_UART_REBOOT_NON_DEBUG in hwdef.dat
  */
@@ -128,9 +115,7 @@ void stm32_watchdog_pat();
 extern const app_descriptor_t app_descriptor;
 
 extern "C" {
-    void can_vprintf(uint8_t severity, const char *fmt, va_list arg);
-    void can_printf_severity(uint8_t severity, const char *fmt, ...) FMT_PRINTF(2,3);
-    void can_printf(const char *fmt, ...) FMT_PRINTF(1,2);
+void can_printf(const char *fmt, ...) FMT_PRINTF(1,2);
 }
 
 struct CanardInstance;
@@ -177,13 +162,7 @@ public:
     void send_relposheading_msg();
     void can_baro_update();
     void can_airspeed_update();
-#if AP_PERIPH_IMU_ENABLED
-    void can_imu_update();
-#endif
-
-#if AP_PERIPH_RANGEFINDER_ENABLED
     void can_rangefinder_update();
-#endif
     void can_battery_update();
     void can_battery_send_cells(uint8_t instance);
     void can_proximity_update();
@@ -195,7 +174,7 @@ public:
     void prepare_reboot();
     bool canfdout() const { return (g.can_fdmode == 1); }
 
-#if AP_PERIPH_EFI_ENABLED
+#ifdef HAL_PERIPH_ENABLE_EFI
     void can_efi_update();
 #endif
 
@@ -219,7 +198,7 @@ public:
     AP_Stats node_stats;
 #endif
 
-#if AP_GPS_ENABLED
+#ifdef HAL_PERIPH_ENABLE_GPS
     AP_GPS gps;
 #if HAL_NUM_CAN_IFACES >= 2
     int8_t gps_mb_can_port = -1;
@@ -230,29 +209,20 @@ public:
     AP_NMEA_Output nmea;
 #endif
 
-#if AP_PERIPH_MAG_ENABLED
+#ifdef HAL_PERIPH_ENABLE_MAG
     Compass compass;
 #endif
 
-#if AP_PERIPH_BARO_ENABLED
+#ifdef HAL_PERIPH_ENABLE_BARO
     AP_Baro baro;
 #endif
 
-#if AP_PERIPH_IMU_ENABLED
-    AP_InertialSensor imu;
-#endif
-
-#if AP_PERIPH_RPM_ENABLED
+#ifdef HAL_PERIPH_ENABLE_RPM
     AP_RPM rpm_sensor;
     uint32_t rpm_last_update_ms;
-#if AP_PERIPH_RPM_STREAM_ENABLED
-    void rpm_sensor_send();
-    uint32_t rpm_last_send_ms;
-    uint8_t rpm_last_sent_index;
 #endif
-#endif // AP_PERIPH_RPM_ENABLED
 
-#if AP_PERIPH_BATTERY_ENABLED
+#ifdef HAL_PERIPH_ENABLE_BATTERY
     void handle_battery_failsafe(const char* type_str, const int8_t action) { }
     AP_BattMonitor battery_lib{0, FUNCTOR_BIND_MEMBER(&AP_Periph_FW::handle_battery_failsafe, void, const char*, const int8_t), nullptr};
     struct {
@@ -268,7 +238,7 @@ public:
     AP_CAN::Protocol can_protocol_cached[HAL_NUM_CAN_IFACES];
 #endif
 
-#if AP_PERIPH_MSP_ENABLED
+#ifdef HAL_PERIPH_ENABLE_MSP
     struct {
         AP_MSP msp;
         MSP::msp_port_t port;
@@ -286,7 +256,7 @@ public:
     void send_msp_airspeed(void);
 #endif
     
-#if AP_PERIPH_ADSB_ENABLED
+#ifdef HAL_PERIPH_ENABLE_ADSB
     void adsb_init();
     void adsb_update();
     void can_send_ADSB(struct __mavlink_adsb_vehicle_t &msg);
@@ -297,21 +267,20 @@ public:
     } adsb;
 #endif
 
-#if AP_PERIPH_AIRSPEED_ENABLED
+#ifdef HAL_PERIPH_ENABLE_AIRSPEED
     AP_Airspeed airspeed;
 #endif
 
-#if AP_PERIPH_RANGEFINDER_ENABLED
+#ifdef HAL_PERIPH_ENABLE_RANGEFINDER
     RangeFinder rangefinder;
-    uint32_t last_rangefinder_update_ms;
-    uint32_t last_rangefinder_sample_ms[RANGEFINDER_MAX_INSTANCES];
+    uint32_t last_sample_ms;
 #endif
 
-#if AP_PERIPH_PROXIMITY_ENABLED
+#ifdef HAL_PERIPH_ENABLE_PROXIMITY
     AP_Proximity proximity;
 #endif
 
-#if AP_PERIPH_PWM_HARDPOINT_ENABLED
+#ifdef HAL_PERIPH_ENABLE_PWM_HARDPOINT
     void pwm_irq_handler(uint8_t pin, bool pin_state, uint32_t timestamp);
     void pwm_hardpoint_init();
     void pwm_hardpoint_update();
@@ -324,12 +293,12 @@ public:
     } pwm_hardpoint;
 #endif
 
-#if AP_PERIPH_HOBBYWING_ESC_ENABLED
+#ifdef HAL_PERIPH_ENABLE_HWESC
     HWESC_Telem hwesc_telem;
     void hwesc_telem_update();
 #endif
 
-#if AP_PERIPH_EFI_ENABLED
+#ifdef HAL_PERIPH_ENABLE_EFI
     AP_EFI efi;
     uint32_t efi_update_ms;
 #endif
@@ -338,23 +307,17 @@ public:
     AP_KDECAN kdecan;
 #endif
     
-#if AP_PERIPH_ESC_APD_ENABLED
+#ifdef HAL_PERIPH_ENABLE_ESC_APD
     ESC_APD_Telem *apd_esc_telem[APD_ESC_INSTANCES];
     void apd_esc_telem_update();
 #endif
 
-#if AP_PERIPH_RC_OUT_ENABLED
+#ifdef HAL_PERIPH_ENABLE_RC_OUT
 #if HAL_WITH_ESC_TELEM
     AP_ESC_Telem esc_telem;
-    uint8_t get_motor_number(const uint8_t esc_number) const;
     uint32_t last_esc_telem_update_ms;
     void esc_telem_update();
     uint32_t esc_telem_update_period_ms;
-#if AP_EXTENDED_ESC_TELEM_ENABLED
-    void esc_telem_extended_update(const uint32_t &now_ms);
-    uint32_t last_esc_telem_extended_update;
-    uint8_t last_esc_telem_extended_sent_id;
-#endif
 #endif
 
     SRV_Channels servo_channels;
@@ -362,13 +325,6 @@ public:
 
     uint32_t last_esc_raw_command_ms;
     uint8_t  last_esc_num_channels;
-
-    // Track channels that have been output to by actuator commands
-    // Note there is a single timeout, channels are not tracked individually
-    struct {
-        uint32_t last_command_ms;
-        uint32_t mask;
-    } actuator;
 
     void rcout_init();
     void rcout_init_1Hz();
@@ -379,7 +335,7 @@ public:
     void rcout_handle_safety_state(uint8_t safety_state);
 #endif
 
-#if AP_PERIPH_RCIN_ENABLED
+#ifdef HAL_PERIPH_ENABLE_RCIN
     void rcin_init();
     void rcin_update();
     void can_send_RCInput(uint8_t quality, uint16_t *values, uint8_t nvalues, bool in_failsafe, bool quality_valid);
@@ -389,49 +345,36 @@ public:
     Parameters_RCIN g_rcin;
 #endif
 
-#if AP_PERIPH_BATTERY_BALANCE_ENABLED
+#ifdef HAL_PERIPH_ENABLE_BATTERY_BALANCE
     void batt_balance_update();
     BattBalance battery_balance;
 #endif
 
-#if AP_PERIPH_BATTERY_TAG_ENABLED
-    BatteryTag battery_tag;
-#endif
-
-#if AP_PERIPH_BATTERY_BMS_ENABLED
-    BatteryBMS battery_bms;
-#endif
-
-#if AP_PERIPH_ACTUATOR_TELEM_ENABLED
-    ActuatorTelem actuator_telem;
-#endif
-    
-#if AP_PERIPH_SERIAL_OPTIONS_ENABLED
+#ifdef HAL_PERIPH_ENABLE_SERIAL_OPTIONS
     SerialOptions serial_options;
 #endif
     
 #if AP_TEMPERATURE_SENSOR_ENABLED
     AP_TemperatureSensor temperature_sensor;
-#if AP_PERIPH_DEVICE_TEMPERATURE_ENABLED
-    void temperature_sensor_update();
-    uint32_t temperature_last_send_ms;
-    uint8_t temperature_last_sent_index;
-#endif
 #endif
 
-#if AP_PERIPH_NOTIFY_ENABLED || defined(HAL_PERIPH_NEOPIXEL_COUNT_WITHOUT_NOTIFY)
+#if defined(HAL_PERIPH_ENABLE_NOTIFY) || defined(HAL_PERIPH_NEOPIXEL_COUNT_WITHOUT_NOTIFY)
     void update_rainbow();
 #endif
-#if AP_PERIPH_NOTIFY_ENABLED
+#ifdef HAL_PERIPH_ENABLE_NOTIFY
     // notification object for LEDs, buzzers etc
     AP_Notify notify;
     uint64_t vehicle_state = 1; // default to initialisation
     float yaw_earth;
-    uint32_t last_vehicle_state_ms;
+    uint32_t last_vehicle_state;
 
     // Handled under LUA script to control LEDs
     float get_yaw_earth() { return yaw_earth; }
-    uint64_t get_vehicle_state() { return vehicle_state; }
+    uint32_t get_vehicle_state() { return vehicle_state; }
+#elif defined(AP_SCRIPTING_ENABLED)
+    // create dummy methods for the case when the user doesn't want to use the notify object
+    float get_yaw_earth() { return 0.0; }
+    uint32_t get_vehicle_state() { return 0.0; }
 #endif
 
 #if AP_SCRIPTING_ENABLED
@@ -443,11 +386,11 @@ public:
     AP_Logger logger;
 #endif
 
-#if AP_PERIPH_NETWORKING_ENABLED
+#ifdef HAL_PERIPH_ENABLE_NETWORKING
     Networking_Periph networking_periph;
 #endif
 
-#if AP_PERIPH_RTC_ENABLED
+#ifdef HAL_PERIPH_ENABLE_RTC
     AP_RTC rtc;
 #endif
 
@@ -455,7 +398,7 @@ public:
     GCS_Periph _gcs;
 #endif
 
-#if AP_PERIPH_RELAY_ENABLED
+#ifdef HAL_PERIPH_ENABLE_RELAY
     AP_Relay relay;
 #endif
 
@@ -464,24 +407,24 @@ public:
 
     static const AP_Param::Info var_info[];
 
-#if AP_PERIPH_EFI_ENABLED
+#ifdef HAL_PERIPH_ENABLE_EFI
     uint32_t last_efi_update_ms;
 #endif
-#if AP_PERIPH_MAG_ENABLED
+#ifdef HAL_PERIPH_ENABLE_MAG
     uint32_t last_mag_update_ms;
 #endif
-#if AP_PERIPH_GPS_ENABLED
+#ifdef HAL_PERIPH_ENABLE_GPS
     uint32_t last_gps_update_ms;
     uint32_t last_gps_yaw_ms;
 #endif
     uint32_t last_relposheading_ms;
-#if AP_PERIPH_BARO_ENABLED
+#ifdef HAL_PERIPH_ENABLE_BARO
     uint32_t last_baro_update_ms;
 #endif
-#if AP_PERIPH_AIRSPEED_ENABLED
+#ifdef HAL_PERIPH_ENABLE_AIRSPEED
     uint32_t last_airspeed_update_ms;
 #endif
-#if AP_PERIPH_GPS_ENABLED
+#ifdef HAL_PERIPH_ENABLE_GPS
     bool saw_gps_lock_once;
 #endif
 
@@ -497,16 +440,7 @@ public:
     bool debug_option_is_set(const DebugOptions option) const {
         return (uint8_t(g.debug.get()) & (1U<<uint8_t(option))) != 0;
     }
-
-    enum class PeriphOptions {
-        PROBE_CONTINUOUS = 1U<<0,
-    };
-
-    // check if a periph option is set
-    bool option_is_set(const PeriphOptions opt) const {
-        return (uint32_t(g.options.get()) & uint32_t(opt)) != 0;
-    }
-
+    
     // show stack as DEBUG msgs
     void show_stack_free();
 
@@ -543,7 +477,7 @@ public:
     void send_serial_monitor_data();
     int8_t get_default_tunnel_serial_port(void) const;
 
-    struct UARTMonitor {
+    struct {
         ByteBuffer *buffer;
         uint32_t last_request_ms;
         AP_HAL::UARTDriver *uart;
@@ -552,8 +486,7 @@ public:
         uint8_t protocol;
         uint32_t baudrate;
         bool locked;
-    } uart_monitors[SERIALMANAGER_MAX_PORTS];
-    void send_serial_monitor_data_instance(UARTMonitor &monitor);
+    } uart_monitor;
 #endif
 
     // handlers for incoming messages
@@ -572,7 +505,6 @@ public:
     void handle_lightscommand(CanardInstance* canard_instance, CanardRxTransfer* transfer);
     void handle_notify_state(CanardInstance* canard_instance, CanardRxTransfer* transfer);
     void handle_hardpoint_command(CanardInstance* canard_instance, CanardRxTransfer* transfer);
-    void handle_globaltime(CanardInstance* canard_instance, CanardRxTransfer* transfer);
 
     void process1HzTasks(uint64_t timestamp_usec);
     void processTx(void);
@@ -588,15 +520,6 @@ public:
     uint16_t pool_peak_percent();
     void set_rgb_led(uint8_t red, uint8_t green, uint8_t blue);
 
-#if AP_SIM_ENABLED
-    // update simulation of servos
-    void sim_update_actuator(uint8_t actuator_id);
-    struct {
-        uint32_t mask;
-        uint32_t last_send_ms;
-    } sim_actuator;
-#endif
-    
     struct dronecan_protocol_t {
         CanardInstance canard;
         uint32_t canard_memory_pool[HAL_CAN_POOL_SIZE/sizeof(uint32_t)];
@@ -621,14 +544,6 @@ public:
 #if AP_AHRS_ENABLED
     AP_AHRS ahrs;
 #endif
-
-#if AP_DAC_ENABLED
-    AP_DAC dac;
-#endif
-
-    uint32_t reboot_request_ms = 0;
-
-    HAL_Semaphore canard_broadcast_semaphore;
 };
 
 #ifndef CAN_APP_NODE_NAME

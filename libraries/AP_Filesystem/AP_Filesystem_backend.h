@@ -59,10 +59,6 @@ public:
     virtual int closedir(void *dirp) { return -1; }
     virtual int rename(const char *oldpath, const char *newpath) { return -1; }
 
-    // return number of bytes that should be written before fsync for optimal
-    // streaming performance/robustness. if zero, any number can be written.
-    virtual uint32_t bytes_until_fsync(int fd) { return 0; }
-
     // return free disk space in bytes, -1 on error
     virtual int64_t disk_free(const char *path) { return 0; }
 
@@ -91,9 +87,7 @@ public:
     virtual AP_Filesystem_Backend::FormatStatus get_format_status() const { return FormatStatus::NOT_STARTED; }
 
     /*
-      Load a file's contents into memory. Returned object must be `delete`d to
-      free the data. The data is guaranteed to be null-terminated such that it
-      can be treated as a string.
+      load a full file. Use delete to free the data
      */
     virtual FileData *load_file(const char *filename);
 

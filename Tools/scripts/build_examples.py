@@ -1,6 +1,4 @@
-#!/usr/bin/env python3
-
-from __future__ import annotations
+#!/usr/bin/env python
 
 # useful script to test the build of all example code
 # This helps when doing large merges
@@ -19,10 +17,8 @@ import util  # NOQA
 
 
 class BuildExamples():
-    def __init__(self, targets: list | None = None, clean=False):
+    def __init__(self, targets=[], clean=False):
         print("init")
-        if targets is None:
-            targets = []
         self.targets = targets
         self.clean = clean
 
